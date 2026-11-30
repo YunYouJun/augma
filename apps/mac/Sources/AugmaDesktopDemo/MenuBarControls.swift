@@ -11,6 +11,12 @@ struct MenuBarControls: View {
   @ObservedObject var sessions: DemoSessionRegistry
   let appDelegate: HudAppDelegate
 
+  init(hud: HudModel, sessions: DemoSessionRegistry, appDelegate: HudAppDelegate) {
+    self.hud = hud
+    self.sessions = sessions
+    self.appDelegate = appDelegate
+  }
+
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 14) {
