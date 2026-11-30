@@ -28,7 +28,7 @@ struct NativeCameraView: View {
         if !store.devices.isEmpty {
           VStack(alignment: .leading, spacing: 8) {
             Text("摄像头设备").font(.callout.weight(.medium))
-            Picker("摄像头设备", selection: Binding(get: { store.selectedDeviceID ?? "" }, set: store.selectDevice)) {
+            Picker("摄像头设备", selection: Binding(get: { store.selectedDeviceID ?? "" }, set: { store.selectDevice($0) })) {
               ForEach(store.devices) { device in Text(device.name).tag(device.id) }
             }
             .labelsHidden()

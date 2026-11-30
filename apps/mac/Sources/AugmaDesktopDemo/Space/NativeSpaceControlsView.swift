@@ -37,7 +37,7 @@ struct NativeSpaceControlSections: View {
 
   private var sceneSection: some View {
     Section("空间场景") {
-      Picker("场景", selection: Binding(get: { store.sceneID }, set: store.selectScene)) {
+      Picker("场景", selection: Binding(get: { store.sceneID }, set: { store.selectScene($0) })) {
         Text("空中庭院").tag(NativeSpaceSceneID.garden)
         Text("城市漫游").tag(NativeSpaceSceneID.city)
         Text("应用街区").tag(NativeSpaceSceneID.workspace)
@@ -73,7 +73,7 @@ struct NativeSpaceControlSections: View {
 
   private var landmarkSection: some View {
     Section("地标与锚点") {
-      Picker("当前地标", selection: Binding(get: { store.selectedID }, set: store.selectLandmark)) {
+      Picker("当前地标", selection: Binding(get: { store.selectedID }, set: { store.selectLandmark($0) })) {
         ForEach(store.scene.landmarks) { landmark in
           Text(landmark.title(locale: preferences.locale)).tag(landmark.id)
         }
