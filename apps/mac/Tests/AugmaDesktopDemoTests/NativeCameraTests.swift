@@ -112,7 +112,10 @@ final class NativeCameraTests: XCTestCase {
     XCTAssertEqual(engine.starts.count, 1)
     XCTAssertEqual(engine.stops, 0)
     store.setConsumerVisible(immersiveConsumer, false)
-    try await Task.sleep(for: .milliseconds(40))
+    let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+    while engine.stops == 0, ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(10))
+    }
     XCTAssertFalse(store.running)
     XCTAssertEqual(engine.stops, 1)
     store.setConsumerVisible(mainConsumer, true)

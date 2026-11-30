@@ -12,8 +12,7 @@ final class DockTooltipTests: XCTestCase {
 
     session.enter(title: "ChatGPT", anchor: first)
     XCTAssertNil(tooltip(in: window), "The first hover keeps a short delay")
-    try await Task.sleep(for: .milliseconds(280))
-    let panel = try XCTUnwrap(tooltip(in: window))
+    let panel = try await waitForTooltip(in: window)
     XCTAssertTrue(panel.isVisible)
     let firstWidth = panel.frame.width
     let content = panel.contentView
@@ -54,8 +53,7 @@ final class DockTooltipTests: XCTestCase {
     XCTAssertNil(tooltip(in: window))
 
     session.enter(title: "ChatGPT", anchor: first)
-    try await Task.sleep(for: .milliseconds(280))
-    let panel = try XCTUnwrap(tooltip(in: window))
+    let panel = try await waitForTooltip(in: window)
     XCTAssertFalse(panel.canBecomeKey)
     XCTAssertTrue(panel.ignoresMouseEvents)
 
@@ -83,8 +81,7 @@ final class DockTooltipTests: XCTestCase {
     let other = DockTooltipSession()
     defer { session.dismiss(); other.dismiss(); window.orderOut(nil) }
     session.enter(title: "ChatGPT", anchor: first)
-    try await Task.sleep(for: .milliseconds(280))
-    let panel = try XCTUnwrap(tooltip(in: window))
+    let panel = try await waitForTooltip(in: window)
     other.enter(title: "Visual Studio Code", anchor: second)
     XCTAssertEqual(window.childWindows?.count, 1)
     XCTAssertTrue(tooltip(in: window) === panel)
@@ -155,6 +152,15 @@ final class DockTooltipTests: XCTestCase {
     window.contentView?.addSubview(second)
     window.orderFront(nil)
     return (window, first, second)
+  }
+
+  @MainActor
+  private func waitForTooltip(in window: NSWindow, file: StaticString = #filePath, line: UInt = #line) async throws -> NSWindow {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+    while tooltip(in: window) == nil, ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    return try XCTUnwrap(tooltip(in: window), file: file, line: line)
   }
 
   @MainActor
