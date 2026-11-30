@@ -6,17 +6,18 @@ final class QuickCaptureStore: ObservableObject {
   @Published private(set) var active: Set<UUID> = []
   @Published private(set) var receipt: CaptureReceipt?
   @Published private(set) var message: String?
-  let microsoft: MicrosoftToDoStore
+  let todos: YunleTodoStore
   private let workspace: WorkspaceStore
   private let sender: any CaptureSending
   private let destinationOpener: CaptureDestinationOpener
+  var showTodos: (() -> Void)?
   private var tasks: [UUID: Task<Void, Never>] = [:]
 
-  init(workspace: WorkspaceStore, microsoft: MicrosoftToDoStore = MicrosoftToDoStore(), sender: (any CaptureSending)? = nil,
+  init(workspace: WorkspaceStore, todos: YunleTodoStore = YunleTodoStore(), sender: (any CaptureSending)? = nil,
        destinationOpener: CaptureDestinationOpener = CaptureDestinationOpener()) {
     self.workspace = workspace
-    self.microsoft = microsoft
-    self.sender = sender ?? NativeCaptureSender(microsoft: microsoft)
+    self.todos = todos
+    self.sender = sender ?? NativeCaptureSender(todos: todos)
     self.destinationOpener = destinationOpener
     // A previous process may have exited after the server accepted a write.
     for note in workspace.data.notes where note.delivery?.status == .sending {
@@ -29,7 +30,8 @@ final class QuickCaptureStore: ObservableObject {
 
   @discardableResult
   func submit(_ text: String, destination: CaptureDestination? = nil, clearDraft: Bool = false) -> Bool {
-    let target = destination ?? workspace.data.captureDestination ?? .appleNotes
+    let preferred = destination ?? workspace.data.captureDestination ?? .appleNotes
+    let target = preferred == .microsoftToDo ? .yunleTodo : preferred
     guard let id = workspace.enqueueCapture(text, destination: target,
                                           clearDraft: clearDraft) else { return false }
     workspace.setDelivery(initialDelivery(target), for: id)
@@ -39,7 +41,8 @@ final class QuickCaptureStore: ObservableObject {
 
   func send(_ id: UUID, confirmedAbsent: Bool = false, destination: CaptureDestination? = nil) {
     guard workspace.writable, !active.contains(id), let note = workspace.data.notes.first(where: { $0.id == id }) else { return }
-    guard note.delivery?.status != .uncertain || confirmedAbsent else { return }
+    guard note.delivery?.destination != .microsoftToDo else { return }
+    guard note.delivery?.status != .uncertain || confirmedAbsent || note.delivery?.destination == .yunleTodo else { return }
     var delivery = note.delivery ?? initialDelivery(destination ?? workspace.data.captureDestination ?? .appleNotes)
     delivery.status = .sending
     delivery.error = nil
@@ -54,13 +57,13 @@ final class QuickCaptureStore: ObservableObject {
 
   func retargetAndSend(_ id: UUID, destination: CaptureDestination) {
     guard !active.contains(id), let note = workspace.data.notes.first(where: { $0.id == id }),
-          note.delivery?.status != .uncertain else { return }
+          note.delivery?.status != .uncertain || note.delivery?.destination == .microsoftToDo else { return }
     workspace.setDelivery(initialDelivery(destination), for: id)
     send(id)
   }
 
   private func initialDelivery(_ destination: CaptureDestination) -> CaptureDelivery {
-    destination == .microsoftToDo ? microsoft.deliveryTarget() : CaptureDelivery(destination: destination)
+    destination == .yunleTodo ? todos.deliveryTarget() : CaptureDelivery(destination: destination)
   }
 
   private func deliver(_ id: UUID) async {
@@ -96,36 +99,35 @@ final class QuickCaptureStore: ObservableObject {
   }
 
   func openDestination(_ destination: CaptureDestination) {
+    if destination == .yunleTodo { showTodos?(); return }
+    guard destination == .appleNotes else { return }
     Task {
       do {
-        let result = try await destinationOpener.open(destination)
-        message = result == .website
-          ? String(appLocalized: "已在浏览器中打开 Microsoft To Do。")
-          : String(format: String(appLocalized: "已打开 %@。"), destination.title)
-      } catch {
-        message = error.localizedDescription
-      }
+        try await destinationOpener.openNotes()
+        message = String(appLocalized: "已打开备忘录。")
+      } catch { message = error.localizedDescription }
     }
   }
 }
 
 @MainActor
 private final class NativeCaptureSender: CaptureSending {
-  let microsoft: MicrosoftToDoStore
-  init(microsoft: MicrosoftToDoStore) { self.microsoft = microsoft }
+  let todos: YunleTodoStore
+  init(todos: YunleTodoStore) { self.todos = todos }
 
   func prepare(_ delivery: CaptureDelivery) async throws -> CaptureDelivery {
-    if delivery.destination == .microsoftToDo {
-      do { return try await microsoft.prepare(delivery) }
-      catch { throw CaptureError.message(MicrosoftToDoStore.message(for: error)) }
-    } else {
-      try await AppleNotesClient().prepare()
+    switch delivery.destination {
+    case .yunleTodo: return try todos.prepare(delivery)
+    case .appleNotes: try await AppleNotesClient().prepare(); return delivery
+    case .microsoftToDo: throw CaptureError.message(String(appLocalized: "请检查旧记录后选择新的发送目标。"))
     }
-    return delivery
   }
 
   func send(_ note: QuickNote) async throws -> CaptureReceipt {
-    if note.delivery?.destination == .microsoftToDo { return try await microsoft.createTask(note) }
+    if note.delivery?.destination == .yunleTodo { return try await todos.deliver(note) }
+    guard note.delivery?.destination == .appleNotes else {
+      throw CaptureError.message(String(appLocalized: "请检查旧记录后选择新的发送目标。"))
+    }
     return try await AppleNotesClient().create(text: note.text)
   }
 }

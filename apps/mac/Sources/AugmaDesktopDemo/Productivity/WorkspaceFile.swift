@@ -8,7 +8,10 @@ actor WorkspaceFile {
   init(url: URL) { self.url = url }
 
   static var defaultURL: URL {
-    URL.applicationSupportDirectory.appending(path: "Augma/workspace.json")
+    let directory = URL.applicationSupportDirectory.appending(path: "Augma")
+    let bundle = Bundle.main.bundleIdentifier ?? "cn.yunyoujun.augma.desktop-demo"
+    if bundle == "cn.yunyoujun.augma.desktop-demo" { return directory.appending(path: "workspace.json") }
+    return directory.appending(components: "DevelopmentProfiles", bundle, "workspace.json")
   }
 
   nonisolated static func read(_ url: URL) throws -> WorkspaceData {
@@ -20,6 +23,7 @@ actor WorkspaceFile {
     var result = try JSONDecoder().decode(WorkspaceData.self, from: data)
     try result.validate()
     result.version = 2
+    if result.captureDestination == .microsoftToDo { result.captureDestination = .yunleTodo }
     // A write may have reached its destination before the process exited or this backup was taken.
     for index in result.notes.indices where result.notes[index].delivery?.status == .sending {
       result.notes[index].delivery?.status = .uncertain

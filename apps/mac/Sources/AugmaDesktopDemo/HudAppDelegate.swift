@@ -16,7 +16,18 @@ final class HudAppDelegate: NSObject, NSApplicationDelegate {
   let sessions = DemoSessionRegistry()
   let workspace = WorkspaceStore()
   let craftHubCompanion = CraftHubCompanionStore()
-  lazy var captures = QuickCaptureStore(workspace: workspace)
+  lazy var captures: QuickCaptureStore = {
+    let store = QuickCaptureStore(workspace: workspace)
+    store.showTodos = { [weak self] in
+      NSApp.activate(ignoringOtherApps: true)
+      if let openScene = self?.openScene {
+        openScene("yunle-todos")
+      } else {
+        self?.pendingSceneToOpen = "yunle-todos"
+      }
+    }
+    return store
+  }()
   let monitor = SystemMonitorStore()
   let menuBarShelf = MenuBarShelfStore()
   let market = ApplicationMarketStore()
@@ -38,7 +49,17 @@ final class HudAppDelegate: NSObject, NSApplicationDelegate {
   private let weChatVoiceShortcutMonitor = WeChatVoiceShortcutMonitor()
   private var weChatVoiceHoldTask: Task<Void, Never>?
   private var heldVoiceProvider: VoiceInputProvider?
-  var openScene: ((String) -> Void)?
+  private let notificationRouter = AppNotificationRouter()
+  private var todoObservers: [NSObjectProtocol] = []
+  private var pendingSceneToOpen: String?
+  var openScene: ((String) -> Void)? {
+    didSet {
+      if let pending = pendingSceneToOpen, let openScene {
+        pendingSceneToOpen = nil
+        openScene(pending)
+      }
+    }
+  }
   private var panel: HudPanel?
   private var capturePanel: HudPanel?
   private var terminationSignal: DispatchSourceSignal?
@@ -79,8 +100,45 @@ final class HudAppDelegate: NSObject, NSApplicationDelegate {
       if self.immersiveOverlay.performSpace(action) { return }
       self.sessions.perform(.space(action)) { self.openScene?("demo") }
     }
+    TodoAttachmentPreviewer.shared.cleanupStaleDirectoriesOnLaunch()
     workspace.notifications.onOpen = { [weak self] in self?.openModule(.focus) }
-    workspace.notifications.activate()
+    workspace.notifications.activate(installDelegate: false)
+    notificationRouter.onFocusOpen = { [weak self] in self?.workspace.notifications.handleOpen() }
+    notificationRouter.onTodoAction = { [weak self] taskID, accountUID, reminderISO, action in
+      guard let self else { return }
+      self.captures.todos.handleNotificationAction(
+        taskID: taskID,
+        accountUID: accountUID,
+        reminderISO: reminderISO,
+        action: action
+      )
+      if action == .open {
+        NSApp.activate(ignoringOtherApps: true)
+        self.captures.openDestination(.yunleTodo)
+      }
+    }
+    notificationRouter.activate()
+    todoObservers.append(NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.didWakeNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in self?.captures.todos.handleEnvironmentTimeChange() }
+    })
+    todoObservers.append(NotificationCenter.default.addObserver(
+      forName: .NSCalendarDayChanged,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in self?.captures.todos.handleEnvironmentTimeChange() }
+    })
+    todoObservers.append(NotificationCenter.default.addObserver(
+      forName: .NSSystemTimeZoneDidChange,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in self?.captures.todos.handleEnvironmentTimeChange() }
+    })
     // The development launcher sends SIGTERM before rebuilding. Flush drafts on that path too.
     signal(SIGTERM, SIG_IGN)
     let terminationSignal = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
@@ -327,8 +385,9 @@ final class HudAppDelegate: NSObject, NSApplicationDelegate {
     Task {
       let notesSaved = await workspace.flush()
       let projectsSaved = projectWorkspaces.flush()
+      let todosFlushed = captures.todos.flushDrafts()
       if applicationDistrict.saveError != nil { applicationDistrict.retrySave() }
-      let saved = notesSaved && projectsSaved && applicationDistrict.saveError == nil
+      let saved = notesSaved && projectsSaved && todosFlushed && applicationDistrict.saveError == nil
       if saved {
         await menuBarShelf.shutdown()
         audio.shutdown()
@@ -368,6 +427,12 @@ final class HudAppDelegate: NSObject, NSApplicationDelegate {
   }
 
   func applicationWillTerminate(_ notification: Notification) {
+    for observer in todoObservers {
+      NotificationCenter.default.removeObserver(observer)
+      NSWorkspace.shared.notificationCenter.removeObserver(observer)
+    }
+    todoObservers.removeAll()
+    TodoAttachmentPreviewer.shared.cleanupCurrentSession()
     weChatVoiceShortcutMonitor.stop()
     endVoiceHold()
     market.cancel()

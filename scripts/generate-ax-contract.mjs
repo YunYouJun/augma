@@ -58,7 +58,7 @@ const SCENES = {
   'panel:notifications': '通知面板',
   'panel:device': '设备面板（连接、场景、睡眠）',
   'panel:quick-capture': '快速记录草稿',
-  'panel:todo': 'Microsoft To Do 捕获入口',
+  'panel:todo': '云乐坊待办',
   'panel:project-regions': '空间 → 项目区域',
   'panel:craft-hub': 'Craft Hub 只读绑定与项目选择',
   'panel:application-district': '空间 → 应用街区',
@@ -156,8 +156,11 @@ function sceneFor(sourcePath, id) {
     return path.includes('Library') ? 'panel:application-library' : path.includes('Extension') ? 'panel:plugins' : 'panel:market'
   if (path.startsWith('AugmaDesktopDemo/Link/'))
     return 'panel:plugins'
-  if (path.startsWith('AugmaDesktopDemo/Productivity/'))
-    return path.includes('Microsoft') ? 'panel:todo' : 'panel:quick-capture'
+  if (path.startsWith('AugmaDesktopDemo/Productivity/')) {
+    if (id.startsWith('capture-'))
+      return 'panel:quick-capture'
+    return (path.includes('Yunle') || path.includes('/Todo/')) ? 'panel:todo' : 'panel:quick-capture'
+  }
   if (path.startsWith('AugmaDesktopDemo/SystemMonitor/Cleanup/'))
     return 'panel:cleanup'
   if (path.startsWith('AugmaDesktopDemo/SystemMonitor/DiskUsage/'))
@@ -183,18 +186,22 @@ function inferControl(lines, index) {
     [/Slider\(/, 'slider', ['setValue', 'readValue'], 'write', false],
     [/Picker\(/, 'popUpButton', ['select', 'readValue'], 'write', false],
     [/Toggle\(/, 'checkBox', ['press', 'readValue'], 'write', false],
-    [/Menu\(/, 'menuButton', ['press'], 'write', false],
-    [/Button\(/, 'button', ['press'], 'write', false],
+    [/\bMenu(?:\s*\{|\()/, 'menuButton', ['press'], 'write', false],
+    [/\bButton(?:\s*\{|\()/, 'button', ['press'], 'write', false],
     [/ProgressView\(/, 'progressIndicator', ['readValue'], 'read', true],
     [/List\(|ForEach\(/, 'list', ['readValue'], 'read', true],
-    [/Text\(|Label\(/, 'staticText', ['readValue'], 'read', true],
+    [/\b(?:Text|Label)\(/, 'staticText', ['readValue'], 'read', true],
     [/VStack\(|HStack\(|ZStack\(|Group\(|ScrollView\(|Section\(|HStack|VStack/, 'group', ['readValue'], 'read', true],
   ]
   let picked = null
   for (const [regex, role, actions, access, idempotent] of patterns) {
     const match = [...before.matchAll(new RegExp(regex, 'g'))].at(-1)
-    if (match && (!picked || match.index > picked.index))
+    if (match && (!picked || match.index > picked.index)) {
+      // Do not let inner Picker item labels (e.g., Text/ForEach) override the enclosing Picker.
+      if (picked && picked.role === 'popUpButton' && (role === 'staticText' || role === 'list'))
+        continue
       picked = { index: match.index, role, actions, access, idempotent }
+    }
   }
   if (!picked)
     return { role: 'unknown', actions: ['readValue'], access: 'read', idempotent: true, disabledWhen: null, label: null }

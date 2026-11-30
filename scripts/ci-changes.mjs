@@ -22,10 +22,9 @@ function triggersMac(file) {
     || file === '.node-version'
     || file === '.github/workflows/ci.yml'
     || file === 'scripts/check-mac-localizations.mjs'
-    || file === 'scripts/microsoft-todo.mjs'
     || file === 'scripts/sync-app-icon.mjs'
     || file === 'scripts/ci-changes.mjs'
-    || /^tests\/release\/(?:mac-.*|microsoft-todo|ci-changes)\.test\.mjs$/.test(file)
+    || /^tests\/release\/(?:mac-.*|ci-changes)\.test\.mjs$/.test(file)
 }
 
 export function classifyChanges(files, { eventName = 'push' } = {}) {

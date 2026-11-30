@@ -384,6 +384,28 @@ final class AXContractTests: XCTestCase {
     let picker = try element(contract, for: "assistant-runtime-picker")
     XCTAssertEqual(picker.disabledWhen, "magpieConfiguration.isManaged")
     XCTAssertTrue(picker.idempotent)
+
+    let captureList = try element(contract, for: "capture-todo-list")
+    XCTAssertEqual(captureList.role, "popUpButton")
+    XCTAssertEqual(captureList.actions, ["select", "readValue"])
+    XCTAssertEqual(captureList.scene, "panel:quick-capture")
+
+    let todoToggle = try element(contract, for: "todo-toggle-00000000-0000-0000-0000-000000000001")
+    XCTAssertEqual(todoToggle.key, "todo-toggle-{id}")
+    XCTAssertEqual(todoToggle.role, "button")
+    XCTAssertEqual(todoToggle.actions, ["press"])
+    XCTAssertEqual(todoToggle.scene, "panel:todo")
+
+    let todoStar = try element(contract, for: "todo-star-00000000-0000-0000-0000-000000000001")
+    XCTAssertEqual(todoStar.key, "todo-star-{id}")
+    XCTAssertEqual(todoStar.role, "button")
+    XCTAssertEqual(todoStar.actions, ["press"])
+    XCTAssertEqual(todoStar.scene, "panel:todo")
+
+    let inspectorToggle = try element(contract, for: "todo-toggle-inspector")
+    XCTAssertEqual(inspectorToggle.role, "button")
+    XCTAssertFalse(inspectorToggle.idempotent)
+    XCTAssertEqual(inspectorToggle.scene, "panel:todo")
   }
 
   func testDerivedEntriesAreMarkedUnreviewed() throws {

@@ -105,8 +105,8 @@ struct NoteComposer: View {
           connectionsButton
         }
       }
-      if store.data.captureDestination == .microsoftToDo, let captures = commands.captures {
-        MicrosoftCaptureControls(store: captures.microsoft) { captures.openDestination(.microsoftToDo) }
+      if store.data.captureDestination == .yunleTodo, let captures = commands.captures {
+        YunleCaptureControls(store: captures.todos) { captures.openDestination(.yunleTodo) }
       }
       TextField("记下想法、待办或一句话…", text: Binding(get: { store.data.noteDraft }, set: store.updateDraft), axis: .vertical)
         .lineLimit(3...6).textFieldStyle(.roundedBorder)
@@ -151,7 +151,7 @@ struct NoteComposer: View {
   private var destinationPicker: some View {
     Picker("记录类型", selection: Binding(get: { store.data.captureDestination ?? .appleNotes }, set: store.selectCaptureDestination)) {
       Text("笔记 → 备忘录").tag(CaptureDestination.appleNotes)
-      Text("待办 → To Do").tag(CaptureDestination.microsoftToDo)
+      Text("待办 → 云乐坊").tag(CaptureDestination.yunleTodo)
     }
     .labelsHidden()
   }

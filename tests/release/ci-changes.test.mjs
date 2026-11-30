@@ -47,7 +47,7 @@ test('mac markdown docs still lint via web job without triggering Swift tests', 
 test('linted native config and helper scripts run both web lint and macOS checks', () => {
   assert.deepEqual(
     classifyChanges([
-      'apps/mac/Config/microsoft-todo.json',
+      'apps/mac/Sources/AugmaDesktopDemo/Productivity/YunleTodoClient.swift',
       'script/verify-craft-hub.mjs',
     ]),
     { web: true, mac: true, browsers: ['chromium', 'firefox', 'webkit'] },

@@ -149,23 +149,18 @@
       "declaredVia": "accessibilityIdentifier"
     },
     {
-      "id": "capture-connect-todo",
-      "source": "AugmaDesktopDemo/Productivity/MicrosoftCaptureControls.swift",
-      "declaredVia": "accessibilityIdentifier"
-    },
-    {
       "id": "capture-open-todo",
-      "source": "AugmaDesktopDemo/Productivity/MicrosoftCaptureControls.swift",
+      "source": "AugmaDesktopDemo/Productivity/YunleConnectionControls.swift",
       "declaredVia": "accessibilityIdentifier"
     },
     {
       "id": "capture-refresh-todo",
-      "source": "AugmaDesktopDemo/Productivity/MicrosoftCaptureControls.swift",
+      "source": "AugmaDesktopDemo/Productivity/YunleConnectionControls.swift",
       "declaredVia": "accessibilityIdentifier"
     },
     {
       "id": "capture-todo-list",
-      "source": "AugmaDesktopDemo/Productivity/MicrosoftCaptureControls.swift",
+      "source": "AugmaDesktopDemo/Productivity/YunleConnectionControls.swift",
       "declaredVia": "accessibilityIdentifier"
     },
     {
@@ -819,6 +814,96 @@
       "declaredVia": "accessibilityIdentifier"
     },
     {
+      "id": "todo-account-menu",
+      "source": "AugmaDesktopDemo/Productivity/YunleTodoView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "id": "todo-inspector",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoInspectorView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "id": "todo-inspector-notes",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoInspectorView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "id": "todo-inspector-title",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoInspectorView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "id": "todo-new-group",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoSidebarView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "id": "todo-new-list",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoSidebarView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "id": "todo-quick-add-input",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoQuickAddBar.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "id": "todo-scope-all",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoSidebarView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "id": "todo-scope-important",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoSidebarView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "id": "todo-scope-inbox",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoSidebarView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "id": "todo-scope-my-day",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoSidebarView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "id": "todo-scope-planned",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoSidebarView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "pattern": "todo-star-{id}",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoRowView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "id": "todo-sync-button",
+      "source": "AugmaDesktopDemo/Productivity/YunleTodoView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "id": "todo-task-list",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoListView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "id": "todo-toggle-inspector",
+      "source": "AugmaDesktopDemo/Productivity/YunleTodoView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "pattern": "todo-toggle-{id}",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoRowView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "id": "todo-view-options",
+      "source": "AugmaDesktopDemo/Productivity/YunleTodoView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
       "id": "voice-input-provider",
       "source": "AugmaDesktopDemo/Shortcuts/NativeVoiceSettingsView.swift",
       "declaredVia": "accessibilityIdentifier"
@@ -836,6 +921,11 @@
     {
       "id": "workspace-command-input",
       "source": "AugmaDesktopDemo/Productivity/WorkspaceCommandView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "id": "yunle-todos-window",
+      "source": "AugmaDesktopDemo/Productivity/YunleTodoView.swift",
       "declaredVia": "accessibilityIdentifier"
     }
   ]

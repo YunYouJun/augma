@@ -1,12 +1,15 @@
 import Foundation
 
 enum CaptureDestination: String, Codable, CaseIterable, Sendable {
-  case appleNotes, microsoftToDo
+  case appleNotes, yunleTodo, microsoftToDo
+
+  static var allCases: [Self] { [.appleNotes, .yunleTodo] }
 
   var title: String {
     switch self {
     case .appleNotes: String(appLocalized: "macOS 备忘录")
-    case .microsoftToDo: "Microsoft To Do"
+    case .yunleTodo: String(appLocalized: "云乐坊待办")
+    case .microsoftToDo: String(appLocalized: "旧版待办记录")
     }
   }
 }
@@ -18,6 +21,8 @@ struct CaptureDelivery: Codable, Equatable, Sendable {
   var error: String?
   var listID: String?
   var connectionID: UUID?
+  var accountID: String?
+  var mutationID: UUID?
 }
 
 struct CaptureReceipt: Equatable, Sendable {

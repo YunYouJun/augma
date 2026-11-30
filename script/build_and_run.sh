@@ -46,14 +46,6 @@ ARCHIVE="$PACKAGE_DIR/dist/Augma-macOS-$BUILD_ARCH.zip"
 APP_CONTENTS="$APP_BUNDLE/Contents"
 APP_BINARY="$APP_CONTENTS/MacOS/$EXECUTABLE_NAME"
 VERSION="$(node -p "require('$ROOT_DIR/package.json').version")"
-# Published packages must let users sign in without registering their own app.
-# Local development can still run Notes before the maintainer completes setup.
-if [[ "$MODE" == "--package" ]]; then
-  MICROSOFT_CLIENT_ID="$(node "$ROOT_DIR/scripts/microsoft-todo.mjs" client-id)"
-else
-  MICROSOFT_CLIENT_ID="$(node "$ROOT_DIR/scripts/microsoft-todo.mjs" client-id --allow-missing)"
-fi
-
 # An installed Xcode can require license acceptance; Command Line Tools can
 # build this SwiftPM demo without modifying the user's Xcode installation.
 if [[ -z "${DEVELOPER_DIR:-}" ]] && ! /usr/bin/xcodebuild -version >/dev/null 2>&1; then
@@ -67,6 +59,13 @@ SDK_FLAGS=(-Xswiftc -Xclang-linker -Xswiftc -isysroot -Xswiftc -Xclang-linker -X
 # Local builds default to arm64; distribution builds always use Release.
 if [[ "$MODE" == "--package" ]]; then BUILD_CONFIGURATION=release; fi
 BUILD_FLAGS=(--package-path "$PACKAGE_DIR" -c "$BUILD_CONFIGURATION" --arch "$BUILD_ARCH" "${SDK_FLAGS[@]}")
+if [[ "${AUGMA_TODO_DEVELOPMENT:-0}" == "1" ]]; then
+  if [[ "$MODE" != "--build" || "$BUILD_CONFIGURATION" != "debug" || "$BUNDLE_ID" == "cn.yunyoujun.augma.desktop-demo" || -z "${AUGMA_APP_BUNDLE:-}" ]]; then
+    echo "Development auth requires a separate debug --build bundle ID and output path" >&2
+    exit 2
+  fi
+  BUILD_FLAGS+=(-Xswiftc -DAUGMA_TODO_DEVELOPMENT)
+fi
 app_pids() {
   while read -r pid command; do
     if [[ "$command" == "$APP_BINARY" ]]; then printf '%s\n' "$pid"; fi
@@ -138,6 +137,10 @@ cat >"$APP_CONTENTS/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
   <key>CFBundleName</key><string>$DISPLAY_NAME</string>
   <key>CFBundleDisplayName</key><string>$DISPLAY_NAME</string>
+  <key>CFBundleURLTypes</key><array><dict>
+    <key>CFBundleURLName</key><string>Augma Todo OAuth</string>
+    <key>CFBundleURLSchemes</key><array><string>fun.yunle.augma.todo</string></array>
+  </dict></array>
   <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
   <key>CFBundleLocalizations</key><array><string>zh-Hans</string><string>en</string><string>ja</string></array>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -147,12 +150,6 @@ cat >"$APP_CONTENTS/Info.plist" <<PLIST
   $ICON_NAME_KEY
   <key>LSMinimumSystemVersion</key><string>$MIN_SYSTEM_VERSION</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
-  <key>AugmaMicrosoftClientID</key><string>$MICROSOFT_CLIENT_ID</string>
-  <key>CFBundleURLTypes</key>
-  <array><dict>
-    <key>CFBundleURLName</key><string>Microsoft sign-in</string>
-    <key>CFBundleURLSchemes</key><array><string>msauth.cn.yunyoujun.augma.desktop-demo</string></array>
-  </dict></array>
   <key>NSAppTransportSecurity</key>
   <dict><key>NSAllowsArbitraryLoadsInWebContent</key><true/></dict>
   <key>NSCameraUsageDescription</key><string>用于在你主动开启摄像头时预览画面和拍照，照片仅在你选择保存后写入本机。</string>
@@ -165,11 +162,6 @@ cat >"$APP_CONTENTS/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-
-# Acceptance bundles must not register the daily app's sign-in callback.
-if [[ "$BUNDLE_ID" != "cn.yunyoujun.augma.desktop-demo" ]]; then
-  /usr/libexec/PlistBuddy -c 'Delete :CFBundleURLTypes' "$APP_CONTENTS/Info.plist"
-fi
 
 if [[ "$MODE" != "--package" ]]; then
   bash "$ROOT_DIR/script/sign_mac_dev.sh" "$APP_BUNDLE"

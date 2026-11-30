@@ -7,7 +7,7 @@ struct WorkspaceMenuCommands: Commands {
     CommandMenu(String(appLocalized: "日常")) {
       Button(String(appLocalized: "快速记录")) { setup(); appDelegate.showQuickCapture() }
         .keyboardShortcut("n", modifiers: [.command, .shift])
-      Button(String(appLocalized: "打开 Microsoft To Do")) { appDelegate.captures.openDestination(.microsoftToDo) }
+      Button(String(appLocalized: "打开云乐坊待办")) { appDelegate.captures.openDestination(.yunleTodo) }
         .keyboardShortcut("t", modifiers: [.command, .option])
       Button(String(appLocalized: "快捷指令")) { setup(); appDelegate.showCommands() }
         .keyboardShortcut("k", modifiers: .command)

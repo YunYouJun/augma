@@ -1,0 +1,465 @@
+import QuickLook
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct YunleTodoView: View {
+  @ObservedObject var store: YunleTodoStore
+
+  @State private var columnVisibility: NavigationSplitViewVisibility = .all
+  @State private var scope: TodoScope = .myDay
+  @State private var selectedTaskID: UUID?
+  @State private var inspectorPresented = true
+  @State private var search = ""
+  @State private var plannedFilter: TodoPlannedFilter = .all
+
+  @State private var showingSuggestions = false
+  @State private var choosingBackup = false
+  @State private var listSheet: TodoListSheetTarget?
+  @State private var deletingRecord: YunleTodoRecord?
+  @State private var lightbox: TodoLightboxPresentation?
+  @State private var quickLookURL: URL?
+  @State private var quickLookURLs: [URL] = []
+  @State private var attachmentError: String?
+
+  @FocusState private var quickAddFocused: Bool
+  @Environment(\.scenePhase) private var scenePhase
+
+  var body: some View {
+    Group {
+      if store.connected {
+        workspace
+      } else {
+        signInView
+      }
+    }
+    .frame(minWidth: 780, minHeight: 520)
+    .accessibilityElement(children: .contain)
+    .accessibilityIdentifier("yunle-todos-window")
+    .task {
+      store.restore()
+      store.handleEnvironmentTimeChange()
+      if store.connected { await store.sync() }
+      consumePendingFocus()
+    }
+    .onChange(of: scenePhase) { _, phase in
+      if phase == .active {
+        store.handleEnvironmentTimeChange()
+        if store.connected { Task { await store.sync() } }
+      } else if phase == .background || phase == .inactive {
+        _ = store.flushDrafts()
+      }
+    }
+    .onChange(of: store.connected) { _, connected in
+      if !connected {
+        selectedTaskID = nil
+        scope = .myDay
+        lightbox = nil
+        quickLookURL = nil
+        quickLookURLs = []
+      }
+    }
+    .onChange(of: store.pendingFocusTaskID) { _, _ in
+      consumePendingFocus()
+    }
+    .onChange(of: store.hasSynced) { _, _ in
+      consumePendingFocus()
+    }
+    .onChange(of: selectedTaskID) { _, newID in
+      if newID != nil {
+        inspectorPresented = true
+      }
+    }
+    .onChange(of: quickLookURL) { _, url in
+      if url == nil {
+        quickLookURLs = []
+        TodoAttachmentPreviewer.shared.removeQuickLookFiles()
+      }
+    }
+    .sheet(item: $listSheet) { target in
+      TodoNamePromptSheet(target: target, store: store)
+    }
+    .sheet(item: $lightbox) { presentation in
+      TodoImageLightboxView(
+        presentation: presentation,
+        onSave: { saveAttachment($0) },
+        onQuickLook: { item in
+          lightbox = nil
+          openQuickLook(item)
+        }
+      )
+    }
+    .fileImporter(isPresented: $choosingBackup, allowedContentTypes: [.json]) { result in
+      if case .success(let url) = result {
+        Task {
+          let accessing = url.startAccessingSecurityScopedResource()
+          defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+          await store.linkMigrationBackup(url)
+        }
+      }
+    }
+    .confirmationDialog(
+      "确认删除？",
+      isPresented: Binding(get: { deletingRecord != nil }, set: { if !$0 { deletingRecord = nil } }),
+      titleVisibility: .visible
+    ) {
+      if let record = deletingRecord {
+        Button(record.kind == .list ? "删除清单" : "删除待办", role: .destructive) {
+          if record.kind == .list {
+            store.deleteList(record.id)
+            if case .list(record.id) = scope { scope = .myDay }
+          } else {
+            store.deleteTask(record.id)
+            if selectedTaskID == record.id { selectedTaskID = nil }
+          }
+          deletingRecord = nil
+        }
+      }
+      Button("取消", role: .cancel) { deletingRecord = nil }
+    } message: {
+      Text(deletingRecord?.title ?? "")
+    }
+    .alert("无法预览附件", isPresented: Binding(get: { attachmentError != nil }, set: { if !$0 { attachmentError = nil } })) {
+      Button("好", role: .cancel) { attachmentError = nil }
+    } message: {
+      Text(attachmentError ?? "")
+    }
+  }
+
+  private var signInView: some View {
+    ScrollView {
+      VStack(spacing: 20) {
+        VStack(spacing: 10) {
+          AugmaRing(size: 48, spinning: false)
+          Text("云乐坊待办")
+            .font(.title2.weight(.semibold))
+          Text("连接云乐坊账号以同步清单、我的一天与待办提醒。")
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+        }
+        .padding(.top, 28)
+
+        Form {
+          Section("登录云乐坊") {
+            YunleConnectionControls(store: store)
+          }
+        }
+        .formStyle(.grouped)
+        .frame(maxWidth: 460)
+      }
+      .frame(maxWidth: .infinity)
+      .padding(24)
+    }
+  }
+
+  private var workspace: some View {
+    let now = Date.now
+    return NavigationSplitView(columnVisibility: $columnVisibility) {
+      TodoSidebarView(
+        store: store,
+        scope: $scope,
+        now: now,
+        onNewList: { groupID in listSheet = .newList(groupID: groupID) },
+        onRenameList: { list in listSheet = .renameList(list) },
+        onDeleteList: { list in deletingRecord = list },
+        onNewGroup: { listSheet = .newGroup },
+        onRenameGroup: { group in listSheet = .renameGroup(group) }
+      )
+      .navigationSplitViewColumnWidth(min: 196, ideal: 224, max: 268)
+    } detail: {
+      TodoListView(
+        store: store,
+        scope: $scope,
+        selectedTaskID: $selectedTaskID,
+        search: $search,
+        plannedFilter: $plannedFilter,
+        now: now,
+        quickAddFocused: $quickAddFocused,
+        onReselectBackup: { choosingBackup = true },
+        onDeleteTask: { deletingRecord = $0 }
+      )
+      .frame(minWidth: 320)
+      .navigationTitle(scopeTitle)
+      .navigationSubtitle(scopeSubtitle(now: now))
+      .searchable(text: $search, placement: .toolbar, prompt: Text("搜索标题、备注、子步骤或附件"))
+      .quickLookPreview($quickLookURL, in: quickLookURLs)
+    }
+    .inspector(isPresented: $inspectorPresented) {
+      TodoInspectorView(
+        taskID: selectedTaskID,
+        store: store,
+        reminders: store.reminders,
+        now: now,
+        onOpenLightbox: { items, index in
+          lightbox = TodoLightboxPresentation(items: items, index: index)
+        },
+        onQuickLook: { item in
+          openQuickLook(item)
+        },
+        onSaveAttachment: { item in
+          saveAttachment(item)
+        },
+        onConfirmDelete: { record in
+          deletingRecord = record
+        }
+      )
+      .inspectorColumnWidth(min: 280, ideal: 320, max: 360)
+    }
+    .toolbar {
+      ToolbarItemGroup(placement: .primaryAction) {
+        if scope == .myDay {
+          Button("建议", systemImage: "lightbulb") {
+            showingSuggestions.toggle()
+          }
+          .help("查看今天可加入的任务建议")
+          .popover(isPresented: $showingSuggestions, arrowEdge: .bottom) {
+            TodoSuggestionsPopover(store: store, now: .now)
+          }
+        }
+
+        Menu {
+          Section("排序方式") {
+            ForEach(TodoSortField.allCases, id: \.self) { field in
+              let current = store.sortPreference(for: scope)
+              Button {
+                if current.field == field {
+                  store.setSortPreference(TodoSortPreference(field: field, order: current.order.toggled), for: scope)
+                } else {
+                  store.setSortPreference(TodoSortPreference(field: field, order: field.defaultOrder), for: scope)
+                }
+              } label: {
+                HStack {
+                  Text(field.title)
+                  if current.field == field {
+                    Image(systemName: current.order == .ascending ? "chevron.up" : "chevron.down")
+                  }
+                }
+              }
+            }
+          }
+
+          Divider()
+
+          let showCompleted = store.showCompleted(for: scope)
+          Button(showCompleted ? "隐藏已完成待办" : "显示已完成待办", systemImage: showCompleted ? "eye.slash" : "eye") {
+            store.setShowCompleted(!showCompleted, for: scope)
+          }
+
+          if case .list(let id) = scope, let list = store.records[id] {
+            Divider()
+            Button("重命名清单…") { listSheet = .renameList(list) }
+            Button("删除清单", role: .destructive) { deletingRecord = list }
+          }
+        } label: {
+          Label("排序与视图", systemImage: "arrow.up.arrow.down")
+        }
+        .help("排序与视图选项")
+        .accessibilityIdentifier("todo-view-options")
+
+        Button("同步", systemImage: "arrow.clockwise") {
+          Task { await store.sync() }
+        }
+        .disabled(store.syncing)
+        .keyboardShortcut("r", modifiers: .command)
+        .help("同步云乐坊待办（⌘R）")
+        .accessibilityIdentifier("todo-sync-button")
+
+        if let label = store.accountLabel {
+          Menu {
+            Text(label)
+            Divider()
+            Button("关联迁移附件…") { choosingBackup = true }
+              .disabled(store.working)
+            Button("开启待办到点通知") {
+              Task { await store.reminders.requestPermission() }
+            }
+            Divider()
+            Button("断开连接", role: .destructive) { store.disconnect() }
+              .disabled(store.working)
+          } label: {
+            Label(label, systemImage: "person.crop.circle")
+          }
+          .help("云乐坊账号与备份")
+          .accessibilityIdentifier("todo-account-menu")
+        }
+
+        Button {
+          inspectorPresented.toggle()
+        } label: {
+          Label("检查器", systemImage: "sidebar.trailing")
+        }
+        .keyboardShortcut("i", modifiers: [.command, .option])
+        .help("显示或隐藏详情栏（⌥⌘I）")
+        .accessibilityIdentifier("todo-toggle-inspector")
+      }
+    }
+    .background {
+      windowKeyboardShortcuts
+    }
+  }
+
+  /// Hidden window-scoped shortcut triggers so Todo keys do not collide with main window / browser.
+  @ViewBuilder
+  private var windowKeyboardShortcuts: some View {
+    Group {
+      Button("快速新建待办") { quickAddFocused = true }
+        .keyboardShortcut("n", modifiers: .command)
+      Button("我的一天") { scope = .myDay }
+        .keyboardShortcut("1", modifiers: .command)
+      Button("重要") { scope = .important }
+        .keyboardShortcut("2", modifiers: .command)
+      Button("计划内") { scope = .planned }
+        .keyboardShortcut("3", modifiers: .command)
+      Button("全部") { scope = .all }
+        .keyboardShortcut("4", modifiers: .command)
+      Button("收件箱") { scope = .inbox }
+        .keyboardShortcut("5", modifiers: .command)
+    }
+    .opacity(0)
+    .frame(width: 0, height: 0)
+    .allowsHitTesting(false)
+    .accessibilityHidden(true)
+  }
+
+  private var scopeTitle: String {
+    switch scope {
+    case .myDay: String(appLocalized: "我的一天")
+    case .important: String(appLocalized: "重要")
+    case .planned: String(appLocalized: "计划内")
+    case .all: String(appLocalized: "全部")
+    case .inbox: String(appLocalized: "收件箱")
+    case .list(let id): store.listTitle(for: id)
+    }
+  }
+
+  private func scopeSubtitle(now: Date) -> String {
+    if scope == .myDay {
+      let formatter = Date.FormatStyle(date: .complete, time: .omitted, locale: NativeLocalization.locale).year(.omitted)
+      return now.formatted(formatter)
+    }
+    let open = store.openCount(for: scope, now: now)
+    return String(format: String(appLocalized: "%lld 项未完成"), open)
+  }
+
+  private func consumePendingFocus() {
+    guard let targetID = store.pendingFocusTaskID,
+          let task = store.records[targetID],
+          task.kind == .task,
+          task.deletedAt == nil else {
+      return
+    }
+    search = ""
+    if let listID = task.listID, store.records[listID]?.deletedAt == nil {
+      scope = .list(listID)
+    } else {
+      scope = .all
+    }
+    selectedTaskID = targetID
+    inspectorPresented = true
+    store.pendingFocusTaskID = nil
+  }
+
+  private func openQuickLook(_ item: TodoAttachmentItem) {
+    do {
+      let url = try TodoAttachmentPreviewer.shared.prepareQuickLookURL(for: item)
+      TodoAttachmentPreviewer.shared.removeQuickLookFiles(except: url)
+      quickLookURLs = [url]
+      quickLookURL = url
+    } catch {
+      attachmentError = error.localizedDescription
+    }
+  }
+
+  private func saveAttachment(_ item: TodoAttachmentItem) {
+    do {
+      let data = try item.file.verifiedBytes()
+      let panel = NSSavePanel()
+      panel.nameFieldStringValue = item.filename
+      guard panel.runModal() == .OK, let url = panel.url else { return }
+      try data.write(to: url, options: .atomic)
+    } catch {
+      attachmentError = error.localizedDescription
+    }
+  }
+}
+
+private enum TodoListSheetTarget: Identifiable {
+  case newList(groupID: String?)
+  case renameList(YunleTodoRecord)
+  case newGroup
+  case renameGroup(TodoListGroup)
+
+  var id: String {
+    switch self {
+    case .newList(let groupID): "new-list-\(groupID ?? "root")"
+    case .renameList(let list): "rename-list-\(list.id.uuidString)"
+    case .newGroup: "new-group"
+    case .renameGroup(let group): "rename-group-\(group.id)"
+    }
+  }
+}
+
+private struct TodoNamePromptSheet: View {
+  let target: TodoListSheetTarget
+  @ObservedObject var store: YunleTodoStore
+  @Environment(\.dismiss) private var dismiss
+  @State private var name: String
+
+  init(target: TodoListSheetTarget, store: YunleTodoStore) {
+    self.target = target
+    self.store = store
+    switch target {
+    case .newList, .newGroup:
+      _name = State(initialValue: "")
+    case .renameList(let list):
+      _name = State(initialValue: list.title)
+    case .renameGroup(let group):
+      _name = State(initialValue: group.name)
+    }
+  }
+
+  private var sheetTitle: LocalizedStringKey {
+    switch target {
+    case .newList: "新建清单"
+    case .renameList: "重命名清单"
+    case .newGroup: "新建分组"
+    case .renameGroup: "重命名分组"
+    }
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      Text(sheetTitle).font(.headline)
+      TextField("名称", text: $name)
+        .textFieldStyle(.roundedBorder)
+        .onSubmit { submit() }
+      HStack {
+        Button("取消") { dismiss() }
+          .keyboardShortcut(.cancelAction)
+        Spacer()
+        Button("确定") { submit() }
+          .keyboardShortcut(.defaultAction)
+          .buttonStyle(.borderedProminent)
+          .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+      }
+    }
+    .padding(20)
+    .frame(width: 320)
+  }
+
+  private func submit() {
+    let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !clean.isEmpty else { return }
+    switch target {
+    case .newList(let groupID):
+      _ = store.createList(title: clean, groupID: groupID)
+    case .renameList(let list):
+      store.renameList(list.id, title: clean)
+    case .newGroup:
+      _ = store.createGroup(name: clean)
+    case .renameGroup(let group):
+      store.renameGroup(group.id, name: clean)
+    }
+    dismiss()
+  }
+}

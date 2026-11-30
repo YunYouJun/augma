@@ -64,8 +64,6 @@ jobs:
   mac:
     runs-on: macos-26
     timeout-minutes: 25
-    env:
-      AUGMA_MICROSOFT_CLIENT_ID: ${{ vars.AUGMA_MICROSOFT_CLIENT_ID }}
     outputs:
       artifact: augma-macos-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
@@ -73,8 +71,6 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
-      - name: Require Microsoft sign-in configuration for the distributed app
-        run: node scripts/microsoft-todo.mjs check
       - run: swift --version
       - name: Verify packaging and macOS signing rules
         run: node --test tests/release/*.test.mjs

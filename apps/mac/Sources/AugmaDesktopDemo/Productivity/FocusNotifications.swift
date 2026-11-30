@@ -15,10 +15,14 @@ final class FocusNotifications: NSObject, ObservableObject, UNUserNotificationCe
 
   init(enabled: Bool = true) { self.enabled = enabled }
 
-  func activate() {
+  func activate(installDelegate: Bool = false) {
     guard enabled else { return }
-    center.delegate = self
+    if installDelegate { center.delegate = self }
     Task { await refreshPermission() }
+  }
+
+  func handleOpen() {
+    onOpen?()
   }
 
   func requestPermission() async {

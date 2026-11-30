@@ -71,8 +71,8 @@ struct DemoContentView: View {
         }
         .help("快速记录（⇧⌘N）")
         .accessibilityIdentifier("main-quick-capture")
-        Button("打开 Microsoft To Do", systemImage: "checklist") { appDelegate.captures.openDestination(.microsoftToDo) }
-          .help("打开 Microsoft To Do（⌥⌘T）")
+        Button("打开云乐坊待办", systemImage: "checklist") { appDelegate.captures.openDestination(.yunleTodo) }
+          .help("打开云乐坊待办（⌥⌘T）")
           .accessibilityIdentifier("main-open-todo")
       }
       ToolbarItem(placement: .primaryAction) {

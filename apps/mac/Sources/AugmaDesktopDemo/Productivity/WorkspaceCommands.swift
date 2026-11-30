@@ -72,7 +72,7 @@ final class WorkspaceCommands: ObservableObject {
       message = String(appLocalized: "已加入待发送列表，可在快速记录中查看结果。")
       resultDestination = .notes
     case .task(let text):
-      success = captures?.submit(text, destination: .microsoftToDo) ?? (store.enqueueCapture(text, destination: .microsoftToDo) != nil)
+      success = captures?.submit(text, destination: .yunleTodo) ?? (store.enqueueCapture(text, destination: .yunleTodo) != nil)
       message = String(appLocalized: "已加入待发送列表，可在快速记录中查看结果。")
       resultDestination = .notes
     case .startFocus(let duration):

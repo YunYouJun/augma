@@ -35,22 +35,39 @@ private final class CaptureSenderStub: CaptureSending {
 }
 
 @MainActor
-final class MemoryMicrosoftCredentials: MicrosoftCredentialStorage {
-  var value: MicrosoftCredentials?
-  var reads = 0
-  var loadError: Error?
-  var writes = 0
-  init(_ value: MicrosoftCredentials? = nil) { self.value = value }
-  func load(clientID: String) throws -> MicrosoftCredentials? {
-    reads += 1
-    if let loadError { throw loadError }
-    return value
-  }
-  func save(_ credentials: MicrosoftCredentials, clientID: String) throws { value = credentials; writes += 1 }
-  func remove(clientID: String) throws { value = nil }
+final class MemoryYunleAccount: YunleAccountStorage {
+  var value: YunleAccount?
+  init(_ value: YunleAccount? = nil) { self.value = value }
+  func load() throws -> YunleAccount? { value }
+  func save(_ value: YunleAccount) throws { self.value = value }
+  func remove() throws { value = nil }
 }
 
 final class QuickCaptureTests: XCTestCase {
+  @MainActor func testLegacyMicrosoftCapturesStayLocalUntilExplicitlyRetargeted() async throws {
+    try await withFixture { workspace, _, sender, directory in
+      let legacy = QuickNote(text: "unfinished send", createdAt: .now, updatedAt: .now,
+                             delivery: CaptureDelivery(destination: .microsoftToDo, status: .sending, connectionID: UUID()))
+      let original = WorkspaceData(notes: [legacy], captureDestination: .microsoftToDo)
+      let url = directory.appending(path: "legacy.json")
+      try JSONEncoder().encode(original).write(to: url)
+      let restored = WorkspaceStore(url: url, notifications: FocusNotifications(enabled: false), observeLifecycle: false)
+      let captures = QuickCaptureStore(workspace: restored, todos: YunleTodoStore(vault: MemoryYunleAccount()), sender: sender)
+      XCTAssertEqual(restored.data.captureDestination, .yunleTodo)
+      XCTAssertEqual(restored.data.notes.first?.delivery?.destination, .microsoftToDo)
+      XCTAssertEqual(restored.data.notes.first?.delivery?.status, .uncertain)
+      captures.send(legacy.id)
+      await captures.waitForDelivery(legacy.id)
+      XCTAssertEqual(sender.calls, 0)
+      XCTAssertEqual(restored.data.notes.count, 1)
+      XCTAssertTrue(workspace.data.notes.isEmpty)
+      captures.retargetAndSend(legacy.id, destination: .yunleTodo)
+      await captures.waitForDelivery(legacy.id)
+      XCTAssertEqual(sender.received?.delivery?.destination, .yunleTodo)
+      XCTAssertTrue(restored.data.notes.isEmpty)
+    }
+  }
+
   @MainActor private func withFixture(_ body: (WorkspaceStore, QuickCaptureStore, CaptureSenderStub, URL) async throws -> Void) async throws {
     let directory = FileManager.default.temporaryDirectory.appending(path: "augma-capture-tests-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -59,8 +76,8 @@ final class QuickCaptureTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }
     let workspace = WorkspaceStore(url: directory.appending(path: "workspace.json"), notifications: FocusNotifications(enabled: false), observeLifecycle: false)
     let sender = CaptureSenderStub()
-    let microsoft = MicrosoftToDoStore(defaults: defaults, vault: MemoryMicrosoftCredentials())
-    let captures = QuickCaptureStore(workspace: workspace, microsoft: microsoft, sender: sender)
+    let todos = YunleTodoStore(defaults: defaults, vault: MemoryYunleAccount())
+    let captures = QuickCaptureStore(workspace: workspace, todos: todos, sender: sender)
     try await body(workspace, captures, sender, directory)
     _ = await workspace.flush()
   }
@@ -99,12 +116,12 @@ final class QuickCaptureTests: XCTestCase {
     try await withFixture { workspace, captures, sender, _ in
       sender.failure = CaptureError.message("offline")
       workspace.updateDraft("buy coffee")
-      XCTAssertTrue(captures.submit(workspace.data.noteDraft, destination: .microsoftToDo, clearDraft: true))
+      XCTAssertTrue(captures.submit(workspace.data.noteDraft, destination: .yunleTodo, clearDraft: true))
       let id = try XCTUnwrap(workspace.data.notes.first?.id)
       await captures.waitForDelivery(id)
       let restored = try WorkspaceFile.read(workspace.fileURL)
       XCTAssertEqual(restored.notes.first?.text, "buy coffee")
-      XCTAssertEqual(restored.notes.first?.delivery?.destination, .microsoftToDo)
+      XCTAssertEqual(restored.notes.first?.delivery?.destination, .yunleTodo)
       XCTAssertEqual(restored.notes.first?.delivery?.status, .failed)
       XCTAssertEqual(restored.notes.first?.delivery?.error, "offline")
       XCTAssertNil(captures.receipt)
@@ -141,7 +158,7 @@ final class QuickCaptureTests: XCTestCase {
       await captures.waitForDelivery(id)
       XCTAssertEqual(workspace.data.notes.first?.delivery?.status, .uncertain)
       captures.send(id)
-      captures.retargetAndSend(id, destination: .microsoftToDo)
+      captures.retargetAndSend(id, destination: .yunleTodo)
       XCTAssertEqual(sender.calls, 1)
       XCTAssertFalse(workspace.editNote(id, text: "changed", expected: "possibly already created"))
       sender.failure = nil
@@ -198,7 +215,7 @@ final class QuickCaptureTests: XCTestCase {
       commands.receiveSpeech(type: "final", text: "待办 明天买咖啡")
       let taskID = try XCTUnwrap(workspace.data.notes.first?.id)
       await captures.waitForDelivery(taskID)
-      XCTAssertEqual(workspace.data.notes.map(\.delivery?.destination), [.microsoftToDo, .appleNotes])
+      XCTAssertEqual(workspace.data.notes.map(\.delivery?.destination), [.yunleTodo, .appleNotes])
       XCTAssertEqual(workspace.data.notes.map(\.text), ["明天买咖啡", "不要暂停计时"])
       XCTAssertNil(workspace.data.focus)
     }

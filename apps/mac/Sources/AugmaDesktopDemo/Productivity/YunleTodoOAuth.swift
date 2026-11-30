@@ -1,0 +1,150 @@
+import AppKit
+import AuthenticationServices
+import CryptoKit
+import Foundation
+import Security
+
+private extension Data {
+  var url64: String { base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "") }
+  init?(url64: String) {
+    guard url64.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95 }) else { return nil }
+    let base = url64.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+    self.init(base64Encoded: base + String(repeating: "=", count: (4 - base.count % 4) % 4))
+  }
+}
+
+@MainActor
+private final class TodoAuthWindow: NSObject, ASWebAuthenticationPresentationContextProviding {
+  let anchor: NSWindow
+  init(anchor: NSWindow) { self.anchor = anchor }
+  func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor { anchor }
+  func open(_ url: URL) async throws -> URL {
+    var session: ASWebAuthenticationSession?
+    defer { session = nil }
+    return try await withCheckedThrowingContinuation { continuation in
+      let current = ASWebAuthenticationSession(url: url, callback: .customScheme("fun.yunle.augma.todo")) { result, error in
+        if let result { continuation.resume(returning: result) }
+        else { continuation.resume(throwing: error ?? CancellationError()) }
+      }
+      session = current
+      session?.presentationContextProvider = self
+      session?.prefersEphemeralWebBrowserSession = true
+      if !current.start() { continuation.resume(throwing: YunleTodoError(status: 503, code: nil)) }
+    }
+  }
+}
+
+struct YunleTodoOAuth {
+  #if AUGMA_TODO_DEVELOPMENT
+  static let issuer = "https://auth.yunle.localhost:3460/api/auth"
+  #else
+  static let issuer = "https://auth.yunle.fun/api/auth"
+  #endif
+  static let clientID = "augma-todo-macos"
+  static let callback = "fun.yunle.augma.todo:/oauth/callback"
+  static let resource = "https://todo-api.yunle.fun"
+  static var invalid: YunleTodoError { YunleTodoError(status: 401, code: nil) }
+  let transport: @Sendable (URLRequest) async throws -> (Data, URLResponse)
+
+  private func random() throws -> String {
+    var bytes = [UInt8](repeating: 0, count: 32)
+    guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else { throw Self.invalid }
+    return Data(bytes).url64
+  }
+
+  static func code(from url: URL, state: String) throws -> String {
+    guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false), parts.fragment == nil else { throw invalid }
+    let items = parts.queryItems ?? []
+    parts.queryItems = nil
+    guard parts.string == callback, Set(items.map(\.name)).count == items.count,
+          Set(items.map(\.name)).isSubset(of: ["code", "state", "iss"]),
+          items.first(where: { $0.name == "iss" })?.value == issuer,
+          items.first(where: { $0.name == "state" })?.value == state,
+          let code = items.first(where: { $0.name == "code" })?.value, !code.isEmpty else { throw invalid }
+    return code
+  }
+
+  @MainActor
+  func login() async throws -> YunleAccount {
+    guard let anchor = NSApp.keyWindow ?? NSApp.mainWindow else { throw YunleTodoError(status: 503, code: nil) }
+    let verifier = try random(), state = try random(), nonce = try random()
+    var url = URLComponents(string: Self.issuer + "/oauth2/authorize")!
+    let params = ["client_id": Self.clientID, "redirect_uri": Self.callback, "response_type": "code",
+                  "code_challenge_method": "S256", "code_challenge": Data(SHA256.hash(data: Data(verifier.utf8))).url64,
+                  "state": state, "nonce": nonce, "scope": "openid offline_access todos:read todos:write",
+                  "resource": Self.resource, "prompt": "login consent select_account"]
+    url.queryItems = params.map { URLQueryItem(name: $0.key, value: $0.value) }
+    let returned = try await TodoAuthWindow(anchor: anchor).open(url.url!)
+    let code = try Self.code(from: returned, state: state)
+    return try await exchange(code: code, verifier: verifier, nonce: nonce)
+  }
+
+  func exchange(code: String, verifier: String, nonce: String) async throws -> YunleAccount {
+    try await token(["grant_type": "authorization_code", "code_verifier": verifier, "redirect_uri": Self.callback, "code": code], nonce: nonce)
+  }
+
+  func refresh(_ current: YunleAccount) async throws -> YunleAccount {
+    guard current.matchesIssuer else { throw Self.invalid }
+    let next = try await token(["grant_type": "refresh_token", "refresh_token": current.refresh], nonce: nil)
+    guard next.uid == current.uid else { throw Self.invalid }
+    return next
+  }
+
+  private func request<T: Decodable>(_ url: String, body: [String: String]? = nil) async throws -> T {
+    var request = URLRequest(url: URL(string: Self.issuer + url)!, cachePolicy: .reloadIgnoringLocalCacheData)
+    if let body {
+      var form = URLComponents()
+      form.queryItems = body.map { URLQueryItem(name: $0.key, value: $0.value) }
+      request.httpBody = Data((form.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B").utf8)
+      request.httpMethod = "POST"
+      request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+    }
+    let (data, response) = try await transport(request)
+    guard let http = response as? HTTPURLResponse, http.url == request.url else { throw Self.invalid }
+    guard (200..<300).contains(http.statusCode) else { throw YunleTodoError(status: http.statusCode, code: nil) }
+    return try JSONDecoder().decode(T.self, from: data)
+  }
+
+  private struct Reply: Decodable { let access_token, refresh_token, token_type: String; let id_token: String?; let expires_in: Int }
+  private struct Keys: Decodable { let keys: [Key] }
+  private struct Key: Decodable { let kid, kty: String; let x, crv, alg: String? }
+  private func token(_ fields: [String: String], nonce: String?) async throws -> YunleAccount {
+    var params = fields
+    params["client_id"] = Self.clientID
+    params["resource"] = Self.resource
+    let reply: Reply = try await request("/oauth2/token", body: params)
+    guard reply.token_type.lowercased() == "bearer", !reply.refresh_token.isEmpty, reply.expires_in > 0 else { throw Self.invalid }
+    let keys: Keys = try await request("/jwks")
+    let access = try verified(reply.access_token, keys.keys, type: "at+jwt")
+    let audiences = access["aud"] as? [String] ?? [access["aud"] as? String ?? ""]
+    let scopes = Set((access["scope"] as? String ?? "").split(separator: " ").map(String.init))
+    guard scopes.isSuperset(of: ["todos:read", "todos:write"]), audiences.contains(Self.resource),
+          Set(audiences).isSubset(of: [Self.resource, Self.issuer + "/oauth2/userinfo"]), access["azp"] as? String == Self.clientID, access["client_id"] as? String == Self.clientID,
+          let sub = access["sub"] as? String, !sub.isEmpty else { throw Self.invalid }
+    if let nonce {
+      guard let token = reply.id_token else { throw Self.invalid }
+      let id = try verified(token, keys.keys, type: "JWT")
+      let audience = id["aud"] as? [String] ?? [id["aud"] as? String ?? ""]
+      guard audience == [Self.clientID], id["nonce"] as? String == nonce, id["sub"] as? String == sub,
+            id["at_hash"] as? String == Data(SHA512.hash(data: Data(reply.access_token.utf8)).prefix(32)).url64 else { throw Self.invalid }
+    }
+    return YunleAccount(uid: sub, label: sub, access: reply.access_token, refresh: reply.refresh_token,
+                        expires: Date(timeIntervalSinceNow: Double(reply.expires_in)), issuer: Self.issuer, clientID: Self.clientID)
+  }
+
+  private func verified(_ token: String, _ keys: [Key], type: String) throws -> [String: Any] {
+    let parts = token.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+    guard parts.count == 3, let h = Data(url64: parts[0]), let p = Data(url64: parts[1]), let sig = Data(url64: parts[2]),
+          let header = try JSONSerialization.jsonObject(with: h) as? [String: Any], header["alg"] as? String == "EdDSA",
+          header["crit"] == nil, let kid = header["kid"] as? String,
+          (header["typ"] as? String == type || (type == "JWT" && header["typ"] == nil)),
+          let key = keys.first(where: { $0.kid == kid && $0.kty == "OKP" && $0.crv == "Ed25519" && ($0.alg == nil || $0.alg == "EdDSA") }),
+          let x = key.x.flatMap(Data.init(url64:)),
+          try Curve25519.Signing.PublicKey(rawRepresentation: x).isValidSignature(sig, for: Data((parts[0] + "." + parts[1]).utf8)),
+          let claims = try JSONSerialization.jsonObject(with: p) as? [String: Any], claims["iss"] as? String == Self.issuer,
+          let exp = claims["exp"] as? Double, let iat = claims["iat"] as? Double,
+          exp > Date.now.timeIntervalSince1970, iat <= Date.now.timeIntervalSince1970 + 30,
+          (claims["nbf"] as? Double ?? 0) <= Date.now.timeIntervalSince1970 + 30 else { throw Self.invalid }
+    return claims
+  }
+}
