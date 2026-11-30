@@ -34,6 +34,7 @@ enum WorkspaceCommand: Equatable {
     if ["撤销", "撤销上一步", "undo", "元に戻す"].contains(compact) { return .undo }
     let destinations: [(DemoModule, [String])] = [
       (.notes, ["快速记录", "打开记录", "查看记录", "notes", "opennotes", "メモを開く"]),
+      (.todo, ["待办", "打开待办", "查看待办", "我的待办", "我的一天", "云乐坊待办", "todo", "todos", "opentodo", "opentodos", "myday", "タスクを開く", "やること"]),
       (.focus, ["专注计时", "打开计时", "focus", "timer", "タイマー"]),
       (.actions, ["快捷指令", "打开快捷指令", "打开指令", "commands", "コマンド"]),
       (.monitor, ["系统监控", "打开系统监控", "查看系统信息", "查看网速", "磁盘还剩多少", "monitor", "systemmonitor", "opensystemmonitor", "システムモニタ", "システムモニタを開く"]),
@@ -103,6 +104,7 @@ struct WorkspaceAction: Identifiable {
 
   static var all: [WorkspaceAction] { [
     .init(id: "notes", title: String(appLocalized: "快速记录"), symbol: "square.and.pencil", command: .open(.notes)),
+    .init(id: "todo", title: DemoModule.todo.title, symbol: DemoModule.todo.symbol, command: .open(.todo)),
     .init(id: "monitor", title: String(appLocalized: "系统监控"), symbol: "gauge.with.dots.needle.50percent", command: .open(.monitor)),
     .init(id: "market", title: DemoModule.market.title, symbol: DemoModule.market.symbol, command: .open(.market)),
     .init(id: "library", title: DemoModule.library.title, symbol: DemoModule.library.symbol, command: .open(.library)),

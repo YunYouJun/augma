@@ -25,6 +25,7 @@ final class NativeDockLayoutTests: XCTestCase {
     let session = NativeDemoModel(preferences: preferences, dock: dock)
     defer { session.closeScene() }
     let camera = NativeCameraStore()
+    let todos = YunleTodoStore(defaults: defaults, reminders: TodoReminderScheduler(enabled: false))
     try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
     for (count, width) in [(12, CGFloat(1000)), (24, CGFloat(400)), (60, screen.visibleFrame.width)] {
       fill(dock, count: count)
@@ -39,7 +40,7 @@ final class NativeDockLayoutTests: XCTestCase {
       panel.level = .statusBar
       panel.hidesOnDeactivate = false
       panel.contentView = ImmersiveChromeHosting.view(
-        ImmersiveDockView(session: session, preferences: preferences, camera: camera, dock: dock, select: { _ in }), for: .dock)
+        ImmersiveDockView(session: session, preferences: preferences, camera: camera, dock: dock, todos: todos, select: { _ in }), for: .dock)
       defer { panel.orderOut(nil) }
       for appearance in [NSAppearance.Name.aqua, .darkAqua] {
         panel.appearance = NSAppearance(named: appearance)
@@ -159,11 +160,12 @@ final class NativeDockLayoutTests: XCTestCase {
     let session = NativeDemoModel(preferences: preferences, dock: dock)
     defer { session.closeScene() }
     let camera = NativeCameraStore()
+    let todos = YunleTodoStore(defaults: defaults, reminders: TodoReminderScheduler(enabled: false))
     for count in [0, 12, 24, 60] {
       fill(dock, count: count)
       XCTAssertEqual(dock.items.count, count)
       for width in [480, 1280, 2560] {
-        let content = ImmersiveDockView(session: session, preferences: preferences, camera: camera, dock: dock, select: { _ in })
+        let content = ImmersiveDockView(session: session, preferences: preferences, camera: camera, dock: dock, todos: todos, select: { _ in })
           .frame(width: CGFloat(width), height: 88)
           .background(Color(nsColor: .windowBackgroundColor))
         let host = NSHostingView(rootView: content)

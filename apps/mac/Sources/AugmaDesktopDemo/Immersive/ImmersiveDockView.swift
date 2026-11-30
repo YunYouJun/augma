@@ -6,6 +6,8 @@ struct ImmersiveDockView: View {
   @ObservedObject var preferences: NativePreferencesStore
   @ObservedObject var camera: NativeCameraStore
   @ObservedObject var dock: NativeDockStore
+  @ObservedObject var todos: YunleTodoStore
+  var openStandaloneTodos: () -> Void = {}
   let select: (DemoModule) -> Void
   @State private var dockViewport = CGRect.zero
 
@@ -37,6 +39,37 @@ struct ImmersiveDockView: View {
     NativeDockRow(store: dock, viewport: dockViewport, availableWidth: availableWidth) { item, iconSize in
       dockButton(item, size: iconSize)
         .contextMenu {
+          if item == .todo {
+            if todos.connected {
+              let quickTasks = todos.dockQuickTasks(limit: 5)
+              if !quickTasks.isEmpty {
+                Section("重点待办") {
+                  ForEach(quickTasks) { task in
+                    Button {
+                      todos.toggleCompletion(task.id)
+                    } label: {
+                      Label(task.title, systemImage: task.isOverdue() ? "exclamationmark.circle" : "circle")
+                    }
+                  }
+                }
+              }
+              Button("同步待办", systemImage: "arrow.clockwise") {
+                Task { await todos.sync() }
+              }
+              .disabled(todos.syncing)
+            } else {
+              Button("加载已保存账号并同步", systemImage: "arrow.clockwise") {
+                todos.restore()
+                if todos.connected {
+                  Task { await todos.sync() }
+                }
+              }
+            }
+            Button("在独立窗口打开", systemImage: "macwindow") {
+              openStandaloneTodos()
+            }
+            Divider()
+          }
           Menu("选项") {
             Button("从 Dock 中移除", systemImage: "minus.circle") { dock.remove(item) }
             Button("在访达中显示", systemImage: "folder") {
@@ -84,11 +117,20 @@ struct ImmersiveDockView: View {
   private var mirrored: Bool { session.selection == .camera ? camera.mirrored : preferences.value.mirror }
 
   private func dockButton(_ item: NativeDockItem, size: CGFloat) -> some View {
-    NativeOrbButton(title: title(for: item), symbol: symbol(for: item), tint: color(for: item),
-                    selected: selected(item), dockTooltip: true,
-                    applicationIcon: item.application.map { NSWorkspace.shared.icon(forFile: $0.path) },
-                    diameter: size,
-                    identifier: identifier(for: item)) {
+    let todoBadge = item == .todo ? todos.dockBadgeCount() : 0
+    return NativeOrbButton(
+      title: title(for: item),
+      symbol: symbol(for: item),
+      tint: color(for: item),
+      selected: selected(item),
+      badge: todoBadge,
+      badgeAccessibilityLabel: item == .todo && todoBadge > 0
+        ? String(format: String(appLocalized: "%lld 条我的一天或逾期待办"), todoBadge) : nil,
+      dockTooltip: true,
+      applicationIcon: item.application.map { NSWorkspace.shared.icon(forFile: $0.path) },
+      diameter: size,
+      identifier: identifier(for: item)
+    ) {
       if let plugin = item.plugin { session.openPlugin(plugin.id); return }
       if item.application != nil { Task { await dock.open(item) }; return }
       if let module = item.module { select(module) }
@@ -144,7 +186,7 @@ struct ImmersiveDockView: View {
   private func color(for item: NativeDockItem) -> Color {
     switch item {
     case .weather, .navigation: .orange
-    case .audio, .hud, .docs: .blue
+    case .audio, .hud, .todo, .docs: .blue
     case .space: .teal
     case .camera: .cyan
     case .github: .secondary

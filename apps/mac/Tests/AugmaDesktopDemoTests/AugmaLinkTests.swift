@@ -10,6 +10,10 @@ final class AugmaLinkTests: XCTestCase {
     for phrase in ["应用列表", "打开应用列表", "Open App Library", "アプリ一覧を開く"] {
       XCTAssertEqual(WorkspaceCommand.parse(phrase), .open(.library), phrase)
     }
+    for phrase in ["待办", "打开待办", "我的一天", "todo", "opentodo"] {
+      XCTAssertEqual(WorkspaceCommand.parse(phrase), .open(.todo), phrase)
+    }
+    XCTAssertEqual(WorkspaceCommand.parse("待办 买牛奶"), .task("买牛奶"))
     XCTAssertEqual(DemoModule.market.localizationKey, "Augma Link · 扩展中心")
     XCTAssertEqual(DemoModule.library.localizationKey, "应用列表")
     XCTAssertEqual(Array(DemoModule.applications.prefix(9)),

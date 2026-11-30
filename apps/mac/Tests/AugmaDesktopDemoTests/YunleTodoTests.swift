@@ -701,4 +701,225 @@ extension YunleTodoTests {
     }.last { $0.id == noteID }
     XCTAssertEqual(capturedMutation?.value?["listId"]?.text, pendingListID.uuidString.lowercased())
   }
+
+  @MainActor
+  func testDockBadgeAndQuickTasksReflectMyDayOverdueCapAndFallback() async throws {
+    let overdueID = first
+    let todayID = second
+    let dueTodayOnlyID = UUID().uuidString.lowercased()
+    let regularID = UUID().uuidString.lowercased()
+    let completedID = UUID().uuidString.lowercased()
+    let extra1 = UUID().uuidString.lowercased()
+    let extra2 = UUID().uuidString.lowercased()
+    let extra3 = UUID().uuidString.lowercased()
+    let extra4 = UUID().uuidString.lowercased()
+
+    var utcCalendar = Calendar(identifier: .gregorian)
+    utcCalendar.timeZone = .gmt
+    let now = try XCTUnwrap(TodoDateCoding.parseISOInstant("2026-11-30T10:00:00Z"))
+    let yesterday = "2026-11-29"
+    let today = TodoDateCoding.localDayString(for: now, calendar: utcCalendar)
+
+    let transport = TodoTransport()
+    await transport.add((200, """
+    {"cursor":"1","hasMore":false,"records":[
+      {"id":"\(overdueID)","kind":"task","version":1,"deletedAt":null,
+       "value":{"title":"Z Overdue","status":"notStarted","dueDateTime":{"dateTime":"\(yesterday)T00:00:00","timeZone":"UTC"}}},
+      {"id":"\(todayID)","kind":"task","version":1,"deletedAt":null,
+       "value":{"title":"A My Day Important","status":"notStarted","importance":"high","myDayDate":"\(today)"}},
+      {"id":"\(dueTodayOnlyID)","kind":"task","version":1,"deletedAt":null,
+       "value":{"title":"A Due Today Regular","status":"notStarted","dueDateTime":{"dateTime":"\(today)T00:00:00","timeZone":"UTC"}}},
+      {"id":"\(extra1)","kind":"task","version":1,"deletedAt":null,
+       "value":{"title":"B My Day","status":"notStarted","myDayDate":"\(today)"}},
+      {"id":"\(extra2)","kind":"task","version":1,"deletedAt":null,
+       "value":{"title":"C My Day","status":"notStarted","myDayDate":"\(today)"}},
+      {"id":"\(extra3)","kind":"task","version":1,"deletedAt":null,
+       "value":{"title":"D My Day","status":"notStarted","myDayDate":"\(today)"}},
+      {"id":"\(extra4)","kind":"task","version":1,"deletedAt":null,
+       "value":{"title":"E My Day","status":"notStarted","myDayDate":"\(today)"}},
+      {"id":"\(regularID)","kind":"task","version":1,"deletedAt":null,
+       "value":{"title":"Later Important","status":"notStarted","importance":"high","dueDateTime":{"dateTime":"2026-12-10T00:00:00","timeZone":"UTC"}}},
+      {"id":"\(completedID)","kind":"task","version":1,"deletedAt":null,
+       "value":{"title":"Done My Day","status":"completed","myDayDate":"\(today)"}}]}
+    """))
+
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }
+
+    let client = YunleTodoClient { try await transport.send($0) }
+    let store = YunleTodoStore(defaults: defaults, vault: MemoryYunleAccount(account("user-a")), client: client,
+                               pendingDirectory: directory, reminders: TodoReminderScheduler(enabled: false))
+    await store.sync()
+
+    XCTAssertEqual(store.dockBadgeCount(now: now, calendar: utcCalendar), 6)
+    let quick = store.dockQuickTasks(limit: 5, now: now, calendar: utcCalendar)
+    XCTAssertEqual(quick.count, 5)
+    XCTAssertEqual(quick.first?.id.uuidString.lowercased(), overdueID)
+    XCTAssertEqual(quick.dropFirst().first?.id.uuidString.lowercased(), todayID)
+
+    // Complete primary My Day + overdue tasks -> dockQuickTasks falls back to BOTH due-today and important tasks.
+    for id in [overdueID, todayID, extra1, extra2, extra3, extra4] {
+      store.toggleCompletion(UUID(uuidString: id)!, now: now)
+    }
+    XCTAssertEqual(store.dockBadgeCount(now: now, calendar: utcCalendar), 0)
+    let fallbackQuick = store.dockQuickTasks(limit: 5, now: now, calendar: utcCalendar)
+    XCTAssertEqual(fallbackQuick.map { $0.id.uuidString.lowercased() }, [regularID, dueTodayOnlyID])
+
+    store.disconnect()
+    XCTAssertEqual(store.dockBadgeCount(now: now, calendar: utcCalendar), 0)
+    XCTAssertTrue(store.dockQuickTasks(limit: 5, now: now, calendar: utcCalendar).isEmpty)
+  }
+
+  @MainActor
+  func testFailedRestoreRemainsRecoverableAndMultiInspectorFlushHandlersDoNotClobber() async throws {
+    final class FlakyAccountVault: YunleAccountStorage {
+      var failNextLoad = true
+      var stored: YunleAccount?
+      func load() throws -> YunleAccount? {
+        if failNextLoad {
+          failNextLoad = false
+          throw NSError(domain: "test.keychain", code: -25300, userInfo: [NSLocalizedDescriptionKey: "Keychain locked"])
+        }
+        return stored
+      }
+      func save(_ account: YunleAccount) throws { stored = account }
+      func remove() throws { stored = nil }
+    }
+
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }
+
+    let vault = FlakyAccountVault()
+    vault.stored = account("user-a")
+    let store = YunleTodoStore(defaults: defaults, vault: vault, client: YunleTodoClient(),
+                               pendingDirectory: directory, reminders: TodoReminderScheduler(enabled: false))
+
+    store.restore()
+    XCTAssertFalse(store.connected)
+    XCTAssertEqual(store.error, "Keychain locked")
+
+    store.restore()
+    XCTAssertTrue(store.connected)
+    XCTAssertNil(store.error)
+
+    let embeddedID = UUID()
+    let standaloneID = UUID()
+    var embeddedFlushed = false
+    var standaloneFlushed = false
+    store.registerFlushDraftsHandler(id: embeddedID) { embeddedFlushed = true; return true }
+    store.registerFlushDraftsHandler(id: standaloneID) { standaloneFlushed = true; return false }
+
+    XCTAssertFalse(store.flushDrafts())
+    XCTAssertTrue(embeddedFlushed)
+    XCTAssertTrue(standaloneFlushed)
+
+    store.unregisterFlushDraftsHandler(id: embeddedID)
+    standaloneFlushed = false
+    XCTAssertFalse(store.flushDrafts())
+    XCTAssertTrue(standaloneFlushed)
+
+    store.registerFlushDraftsHandler(id: standaloneID) { true }
+    XCTAssertTrue(store.flushDrafts())
+
+    // 4. Retained drafts survive inspector unmount & failed queue write, then flush on next flushDrafts() / retry.
+    let blockingFile = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try Data("not-a-directory".utf8).write(to: blockingFile)
+    defer { try? FileManager.default.removeItem(at: blockingFile) }
+
+    let blockedTransport = TodoTransport()
+    let taskUUID = UUID(uuidString: first)!
+    await blockedTransport.add((200, """
+    {"cursor":"1","hasMore":false,"records":[
+      {"id":"\(first)","kind":"task","version":1,"deletedAt":null,"value":{"title":"Original"}}]}
+    """))
+    let blockedStore = YunleTodoStore(defaults: defaults, vault: MemoryYunleAccount(account("user-b")),
+                                      client: YunleTodoClient { try await blockedTransport.send($0) },
+                                      pendingDirectory: blockingFile, reminders: TodoReminderScheduler(enabled: false))
+    await blockedStore.sync()
+    blockedStore.retainUnsavedDrafts([taskUUID: TodoDraftSnapshot(title: "Retained Title", note: "Retained Note")])
+    XCTAssertFalse(blockedStore.flushDrafts(), "Retained draft flush must report failure while pendingDirectory is unwritable")
+    XCTAssertEqual(blockedStore.records[taskUUID]?.title, "Original")
+
+    try FileManager.default.removeItem(at: blockingFile)
+    await blockedStore.retry()
+    XCTAssertTrue(blockedStore.flushDrafts())
+    XCTAssertEqual(blockedStore.records[taskUUID]?.title, "Retained Title")
+    XCTAssertEqual(blockedStore.records[taskUUID]?.plainBody, "Retained Note")
+
+    // 5. Corrupt pending queue error must NOT be cleared by restore().
+    let corruptDir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: corruptDir) }
+    try FileManager.default.createDirectory(at: corruptDir, withIntermediateDirectories: true)
+    let pendingHash = SHA256.hash(data: Data("user-c".utf8)).map { String(format: "%02x", $0) }.joined()
+    try Data("{corrupt-json".utf8).write(to: corruptDir.appending(path: "\(pendingHash).json"))
+
+    let corruptStore = YunleTodoStore(defaults: defaults, vault: MemoryYunleAccount(account("user-c")),
+                                      client: YunleTodoClient(), pendingDirectory: corruptDir,
+                                      reminders: TodoReminderScheduler(enabled: false))
+    corruptStore.restore()
+    XCTAssertTrue(corruptStore.canRetry)
+    XCTAssertEqual(corruptStore.pendingCount, 0)
+    XCTAssertNotNil(corruptStore.error)
+  }
+
+  @MainActor
+  func testPerOwnerQuickLookCleanupPausedQueueRetryAfterSyncAndStandaloneFocusRouting() async throws {
+    // 1. Standalone vs embedded focus routing
+    XCTAssertTrue(YunleTodoView.consumesPendingFocus(for: .standaloneWindow))
+    XCTAssertFalse(YunleTodoView.consumesPendingFocus(for: .embeddedMain))
+
+    // 2. Per-owner Quick Look cleanup keeps sibling presentation file intact
+    let backupURL = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: backupURL) }
+    try Data("""
+    {"format":"yunlefun/microsoft-todo-backup","version":1,"lists":[{"id":"L/1","tasks":[{"id":"T/2","attachments":[
+      {"id":"a1","name":"note.txt","contentBytes":"aGVsbG8=","size":5,
+      "sha256":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"}
+    ]}]}]}
+    """.utf8).write(to: backupURL)
+    let files = try YunleMigrationFile.readBackup(backupURL)
+    let migrationFile = try XCTUnwrap(files.values.first?.first)
+    let item = TodoAttachmentItem(taskID: UUID(), file: migrationFile)
+    let ownerA = UUID()
+    let ownerB = UUID()
+    let urlA = try TodoAttachmentPreviewer.shared.prepareQuickLookURL(for: item, ownerID: ownerA)
+    let urlB = try TodoAttachmentPreviewer.shared.prepareQuickLookURL(for: item, ownerID: ownerB)
+    defer { TodoAttachmentPreviewer.shared.removeQuickLookFiles(ownedBy: ownerB) }
+    XCTAssertTrue(FileManager.default.fileExists(atPath: urlA.path))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: urlB.path))
+    TodoAttachmentPreviewer.shared.removeQuickLookFiles(ownedBy: ownerA)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: urlA.path))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: urlB.path))
+
+    // 3. Paused mutation queue keeps canRetry and pendingCount visible even after sync() clears error
+    let transport = TodoTransport()
+    await transport.setResponder { request in
+      if request.url?.path.contains("mutations") == true {
+        return (500, #"{"error":"server busy"}"#)
+      }
+      return (200, #"{"cursor":"1","hasMore":false,"records":[]}"#)
+    }
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }
+
+    let client = YunleTodoClient { try await transport.send($0) }
+    let store = YunleTodoStore(defaults: defaults, vault: MemoryYunleAccount(account("user-a")), client: client,
+                               pendingDirectory: directory, reminders: TodoReminderScheduler(enabled: false))
+    store.restore()
+    _ = store.createTask(title: "Queued Offline Task", listID: nil, important: false, dueDate: nil, reminderDate: nil, inMyDay: false)
+    await store.waitForQueueDrain()
+    XCTAssertTrue(store.canRetry)
+    XCTAssertEqual(store.pendingCount, 1)
+
+    let synced = await store.sync()
+    XCTAssertTrue(synced)
+    XCTAssertTrue(store.canRetry)
+    XCTAssertEqual(store.pendingCount, 1)
+  }
 }

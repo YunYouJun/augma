@@ -119,10 +119,11 @@ struct DemoContentView: View {
   }
 
   private var detail: some View {
-    WorkspaceDetailView(model: model, store: appDelegate.workspace, commands: appDelegate.commands,
+    WorkspaceDetailView(model: model, store: appDelegate.workspace, todos: appDelegate.captures.todos, commands: appDelegate.commands,
                         monitor: appDelegate.monitor, weather: appDelegate.weather,
                         preferences: preferences, audio: appDelegate.audio,
-                        maps: appDelegate.maps, camera: appDelegate.camera)
+                        maps: appDelegate.maps, camera: appDelegate.camera,
+                        openStandaloneTodos: { appDelegate.captures.openDestination(.yunleTodo) })
   }
 
   private var sidebarLayout: some View {

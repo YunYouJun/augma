@@ -3,12 +3,21 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct YunleTodoView: View {
+  enum Presentation {
+    case standaloneWindow
+    case embeddedMain
+  }
+
   @ObservedObject var store: YunleTodoStore
+  let presentation: Presentation
+  var onOpenStandalone: (() -> Void)? = nil
 
   @State private var columnVisibility: NavigationSplitViewVisibility = .all
+  @State private var embeddedSidebarVisible = true
+  @State private var embeddedContainerWidth: CGFloat = 1000
   @State private var scope: TodoScope = .myDay
   @State private var selectedTaskID: UUID?
-  @State private var inspectorPresented = true
+  @State private var inspectorPresented: Bool
   @State private var search = ""
   @State private var plannedFilter: TodoPlannedFilter = .all
 
@@ -19,10 +28,20 @@ struct YunleTodoView: View {
   @State private var lightbox: TodoLightboxPresentation?
   @State private var quickLookURL: URL?
   @State private var quickLookURLs: [URL] = []
+  @State private var quickLookOwnerID = UUID()
   @State private var attachmentError: String?
 
   @FocusState private var quickAddFocused: Bool
   @Environment(\.scenePhase) private var scenePhase
+
+  init(store: YunleTodoStore,
+       presentation: Presentation = .standaloneWindow,
+       onOpenStandalone: (() -> Void)? = nil) {
+    self.store = store
+    self.presentation = presentation
+    self.onOpenStandalone = onOpenStandalone
+    _inspectorPresented = State(initialValue: presentation == .standaloneWindow)
+  }
 
   var body: some View {
     Group {
@@ -32,12 +51,11 @@ struct YunleTodoView: View {
         signInView
       }
     }
-    .frame(minWidth: 780, minHeight: 520)
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("yunle-todos-window")
+    .modifier(TodoPresentationFrameModifier(presentation: presentation))
     .task {
       store.restore()
       store.handleEnvironmentTimeChange()
+      consumePendingFocus()
       if store.connected { await store.sync() }
       consumePendingFocus()
     }
@@ -67,13 +85,21 @@ struct YunleTodoView: View {
     .onChange(of: selectedTaskID) { _, newID in
       if newID != nil {
         inspectorPresented = true
+        if presentation == .embeddedMain && embeddedContainerWidth < 720 {
+          embeddedSidebarVisible = false
+        }
       }
     }
     .onChange(of: quickLookURL) { _, url in
       if url == nil {
         quickLookURLs = []
-        TodoAttachmentPreviewer.shared.removeQuickLookFiles()
+        TodoAttachmentPreviewer.shared.removeQuickLookFiles(ownedBy: quickLookOwnerID)
       }
+    }
+    .onDisappear {
+      quickLookURL = nil
+      quickLookURLs = []
+      TodoAttachmentPreviewer.shared.removeQuickLookFiles(ownedBy: quickLookOwnerID)
     }
     .sheet(item: $listSheet) { target in
       TodoNamePromptSheet(target: target, store: store)
@@ -143,6 +169,16 @@ struct YunleTodoView: View {
           Section("登录云乐坊") {
             YunleConnectionControls(store: store)
           }
+          if let error = store.error, !error.isEmpty {
+            Section {
+              Button("重试读取账号", systemImage: "arrow.clockwise") {
+                store.restore()
+                if store.connected {
+                  Task { await store.sync() }
+                }
+              }
+            }
+          }
         }
         .formStyle(.grouped)
         .frame(maxWidth: 460)
@@ -152,149 +188,307 @@ struct YunleTodoView: View {
     }
   }
 
+  @ViewBuilder
   private var workspace: some View {
     let now = Date.now
-    return NavigationSplitView(columnVisibility: $columnVisibility) {
-      TodoSidebarView(
-        store: store,
-        scope: $scope,
-        now: now,
-        onNewList: { groupID in listSheet = .newList(groupID: groupID) },
-        onRenameList: { list in listSheet = .renameList(list) },
-        onDeleteList: { list in deletingRecord = list },
-        onNewGroup: { listSheet = .newGroup },
-        onRenameGroup: { group in listSheet = .renameGroup(group) }
-      )
-      .navigationSplitViewColumnWidth(min: 196, ideal: 224, max: 268)
+    if presentation == .standaloneWindow {
+      standaloneWorkspace(now: now)
+    } else {
+      embeddedWorkspace(now: now)
+    }
+  }
+
+  private func standaloneWorkspace(now: Date) -> some View {
+    NavigationSplitView(columnVisibility: $columnVisibility) {
+      todoSidebar(now: now)
+        .navigationSplitViewColumnWidth(min: 196, ideal: 224, max: 268)
     } detail: {
-      TodoListView(
-        store: store,
-        scope: $scope,
-        selectedTaskID: $selectedTaskID,
-        search: $search,
-        plannedFilter: $plannedFilter,
-        now: now,
-        quickAddFocused: $quickAddFocused,
-        onReselectBackup: { choosingBackup = true },
-        onDeleteTask: { deletingRecord = $0 }
-      )
-      .frame(minWidth: 320)
-      .navigationTitle(scopeTitle)
-      .navigationSubtitle(scopeSubtitle(now: now))
-      .searchable(text: $search, placement: .toolbar, prompt: Text("搜索标题、备注、子步骤或附件"))
-      .quickLookPreview($quickLookURL, in: quickLookURLs)
+      todoList(now: now)
+        .frame(minWidth: 320)
+        .navigationTitle(scopeTitle)
+        .navigationSubtitle(scopeSubtitle(now: now))
+        .searchable(text: $search, placement: .toolbar, prompt: Text("搜索标题、备注、子步骤或附件"))
+        .quickLookPreview($quickLookURL, in: quickLookURLs)
     }
     .inspector(isPresented: $inspectorPresented) {
-      TodoInspectorView(
-        taskID: selectedTaskID,
-        store: store,
-        reminders: store.reminders,
-        now: now,
-        onOpenLightbox: { items, index in
-          lightbox = TodoLightboxPresentation(items: items, index: index)
-        },
-        onQuickLook: { item in
-          openQuickLook(item)
-        },
-        onSaveAttachment: { item in
-          saveAttachment(item)
-        },
-        onConfirmDelete: { record in
-          deletingRecord = record
-        }
-      )
-      .inspectorColumnWidth(min: 280, ideal: 320, max: 360)
+      todoInspector(now: now)
+        .inspectorColumnWidth(min: 280, ideal: 320, max: 360)
     }
     .toolbar {
       ToolbarItemGroup(placement: .primaryAction) {
-        if scope == .myDay {
-          Button("建议", systemImage: "lightbulb") {
-            showingSuggestions.toggle()
-          }
-          .help("查看今天可加入的任务建议")
-          .popover(isPresented: $showingSuggestions, arrowEdge: .bottom) {
-            TodoSuggestionsPopover(store: store, now: .now)
-          }
-        }
-
-        Menu {
-          Section("排序方式") {
-            ForEach(TodoSortField.allCases, id: \.self) { field in
-              let current = store.sortPreference(for: scope)
-              Button {
-                if current.field == field {
-                  store.setSortPreference(TodoSortPreference(field: field, order: current.order.toggled), for: scope)
-                } else {
-                  store.setSortPreference(TodoSortPreference(field: field, order: field.defaultOrder), for: scope)
-                }
-              } label: {
-                HStack {
-                  Text(field.title)
-                  if current.field == field {
-                    Image(systemName: current.order == .ascending ? "chevron.up" : "chevron.down")
-                  }
-                }
-              }
-            }
-          }
-
-          Divider()
-
-          let showCompleted = store.showCompleted(for: scope)
-          Button(showCompleted ? "隐藏已完成待办" : "显示已完成待办", systemImage: showCompleted ? "eye.slash" : "eye") {
-            store.setShowCompleted(!showCompleted, for: scope)
-          }
-
-          if case .list(let id) = scope, let list = store.records[id] {
-            Divider()
-            Button("重命名清单…") { listSheet = .renameList(list) }
-            Button("删除清单", role: .destructive) { deletingRecord = list }
-          }
-        } label: {
-          Label("排序与视图", systemImage: "arrow.up.arrow.down")
-        }
-        .help("排序与视图选项")
-        .accessibilityIdentifier("todo-view-options")
-
-        Button("同步", systemImage: "arrow.clockwise") {
-          Task { await store.sync() }
-        }
-        .disabled(store.syncing)
-        .keyboardShortcut("r", modifiers: .command)
-        .help("同步云乐坊待办（⌘R）")
-        .accessibilityIdentifier("todo-sync-button")
-
-        if let label = store.accountLabel {
-          Menu {
-            Text(label)
-            Divider()
-            Button("关联迁移附件…") { choosingBackup = true }
-              .disabled(store.working)
-            Button("开启待办到点通知") {
-              Task { await store.reminders.requestPermission() }
-            }
-            Divider()
-            Button("断开连接", role: .destructive) { store.disconnect() }
-              .disabled(store.working)
-          } label: {
-            Label(label, systemImage: "person.crop.circle")
-          }
-          .help("云乐坊账号与备份")
-          .accessibilityIdentifier("todo-account-menu")
-        }
-
-        Button {
-          inspectorPresented.toggle()
-        } label: {
-          Label("检查器", systemImage: "sidebar.trailing")
-        }
-        .keyboardShortcut("i", modifiers: [.command, .option])
-        .help("显示或隐藏详情栏（⌥⌘I）")
-        .accessibilityIdentifier("todo-toggle-inspector")
+        if scope == .myDay { suggestionsToolbarButton }
+        sortAndViewMenu
+        syncToolbarButton
+        accountToolbarMenu
+        inspectorToggleButton
       }
     }
     .background {
       windowKeyboardShortcuts
+    }
+  }
+
+  private func embeddedWorkspace(now: Date) -> some View {
+    GeometryReader { geometry in
+      let totalWidth = geometry.size.width
+      let compactOverlay = totalWidth < 560 && inspectorPresented && selectedTaskID != nil
+      let showSidebarSideBySide = embeddedSidebarVisible && (!inspectorPresented || totalWidth >= 720)
+      let sidebarWidth: CGFloat = totalWidth >= 820 ? 196 : 168
+      let inspectorWidth: CGFloat = totalWidth >= 900 ? 292 : min(252, max(204, totalWidth * 0.38))
+
+      HStack(spacing: 0) {
+        if compactOverlay {
+          VStack(spacing: 0) {
+            HStack {
+              Button("返回列表", systemImage: "chevron.left") {
+                inspectorPresented = false
+              }
+              .buttonStyle(.borderless)
+              Spacer()
+              if let onOpenStandalone {
+                Button("在独立窗口打开", systemImage: "macwindow", action: onOpenStandalone)
+                  .labelStyle(.iconOnly)
+                  .buttonStyle(.borderless)
+                  .accessibilityIdentifier("todo-open-standalone")
+              }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            Divider()
+            todoInspector(now: now)
+          }
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+          if showSidebarSideBySide {
+            todoSidebar(now: now)
+              .frame(width: sidebarWidth)
+            Divider()
+          }
+
+          VStack(spacing: 0) {
+            embeddedHeader(now: now, totalWidth: totalWidth)
+            Divider()
+            todoList(now: now)
+          }
+          .frame(minWidth: 240, maxWidth: .infinity, maxHeight: .infinity)
+
+          if inspectorPresented {
+            Divider()
+            todoInspector(now: now)
+              .frame(width: inspectorWidth)
+          }
+        }
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .quickLookPreview($quickLookURL, in: quickLookURLs)
+      .onAppear { embeddedContainerWidth = totalWidth }
+      .onChange(of: totalWidth) { _, newWidth in embeddedContainerWidth = newWidth }
+    }
+  }
+
+  private func embeddedHeader(now: Date, totalWidth: CGFloat) -> some View {
+    HStack(spacing: 10) {
+      Button {
+        if totalWidth < 720 && inspectorPresented {
+          inspectorPresented = false
+          embeddedSidebarVisible = true
+        } else {
+          embeddedSidebarVisible.toggle()
+        }
+      } label: {
+        Label("清单栏", systemImage: "sidebar.leading")
+      }
+      .labelStyle(.iconOnly)
+      .buttonStyle(.borderless)
+      .help("显示或隐藏清单栏")
+      .accessibilityIdentifier("todo-embedded-sidebar-toggle")
+
+      VStack(alignment: .leading, spacing: 1) {
+        Text(scopeTitle)
+          .font(.headline)
+          .lineLimit(1)
+        Text(scopeSubtitle(now: now))
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+      }
+
+      Spacer(minLength: 8)
+
+      TextField("搜索标题、备注、子步骤或附件", text: $search)
+        .textFieldStyle(.roundedBorder)
+        .frame(maxWidth: 220)
+        .accessibilityIdentifier("todo-embedded-search")
+
+      if scope == .myDay { suggestionsToolbarButton }
+      sortAndViewMenu
+      syncToolbarButton
+      accountToolbarMenu
+      inspectorToggleButton
+
+      if let onOpenStandalone {
+        Button("在独立窗口打开", systemImage: "macwindow", action: onOpenStandalone)
+          .labelStyle(.iconOnly)
+          .buttonStyle(.borderless)
+          .help("在独立窗口打开云乐坊待办（⌥⌘T）")
+          .accessibilityIdentifier("todo-open-standalone")
+      }
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 10)
+  }
+
+  private func todoSidebar(now: Date) -> some View {
+    TodoSidebarView(
+      store: store,
+      scope: $scope,
+      now: now,
+      onNewList: { groupID in listSheet = .newList(groupID: groupID) },
+      onRenameList: { list in listSheet = .renameList(list) },
+      onDeleteList: { list in deletingRecord = list },
+      onNewGroup: { listSheet = .newGroup },
+      onRenameGroup: { group in listSheet = .renameGroup(group) }
+    )
+  }
+
+  private func todoList(now: Date) -> some View {
+    TodoListView(
+      store: store,
+      scope: $scope,
+      selectedTaskID: $selectedTaskID,
+      search: $search,
+      plannedFilter: $plannedFilter,
+      now: now,
+      quickAddFocused: $quickAddFocused,
+      onReselectBackup: { choosingBackup = true },
+      onDeleteTask: { deletingRecord = $0 }
+    )
+  }
+
+  private func todoInspector(now: Date) -> some View {
+    TodoInspectorView(
+      taskID: selectedTaskID,
+      store: store,
+      reminders: store.reminders,
+      now: now,
+      onOpenLightbox: { items, index in
+        lightbox = TodoLightboxPresentation(items: items, index: index)
+      },
+      onQuickLook: { item in
+        openQuickLook(item)
+      },
+      onSaveAttachment: { item in
+        saveAttachment(item)
+      },
+      onConfirmDelete: { record in
+        deletingRecord = record
+      }
+    )
+  }
+
+  private var suggestionsToolbarButton: some View {
+    Button("建议", systemImage: "lightbulb") {
+      showingSuggestions.toggle()
+    }
+    .help("查看今天可加入的任务建议")
+    .popover(isPresented: $showingSuggestions, arrowEdge: .bottom) {
+      TodoSuggestionsPopover(store: store, now: .now)
+    }
+  }
+
+  private var sortAndViewMenu: some View {
+    Menu {
+      Section("排序方式") {
+        ForEach(TodoSortField.allCases, id: \.self) { field in
+          let current = store.sortPreference(for: scope)
+          Button {
+            if current.field == field {
+              store.setSortPreference(TodoSortPreference(field: field, order: current.order.toggled), for: scope)
+            } else {
+              store.setSortPreference(TodoSortPreference(field: field, order: field.defaultOrder), for: scope)
+            }
+          } label: {
+            HStack {
+              Text(field.title)
+              if current.field == field {
+                Image(systemName: current.order == .ascending ? "chevron.up" : "chevron.down")
+              }
+            }
+          }
+        }
+      }
+
+      Divider()
+
+      let showCompleted = store.showCompleted(for: scope)
+      Button(showCompleted ? "隐藏已完成待办" : "显示已完成待办", systemImage: showCompleted ? "eye.slash" : "eye") {
+        store.setShowCompleted(!showCompleted, for: scope)
+      }
+
+      if case .list(let id) = scope, let list = store.records[id] {
+        Divider()
+        Button("重命名清单…") { listSheet = .renameList(list) }
+        Button("删除清单", role: .destructive) { deletingRecord = list }
+      }
+    } label: {
+      Label("排序与视图", systemImage: "arrow.up.arrow.down")
+    }
+    .help("排序与视图选项")
+    .accessibilityIdentifier("todo-view-options")
+  }
+
+  @ViewBuilder
+  private var syncToolbarButton: some View {
+    let base = Button("同步", systemImage: "arrow.clockwise") {
+      Task { await store.sync() }
+    }
+    .disabled(store.syncing)
+    .help(presentation == .standaloneWindow ? "同步云乐坊待办（⌘R）" : "同步云乐坊待办")
+    .accessibilityIdentifier("todo-sync-button")
+
+    if presentation == .standaloneWindow {
+      base.keyboardShortcut("r", modifiers: .command)
+    } else {
+      base
+    }
+  }
+
+  @ViewBuilder
+  private var accountToolbarMenu: some View {
+    if let label = store.accountLabel {
+      Menu {
+        Text(label)
+        Divider()
+        Button("关联迁移附件…") { choosingBackup = true }
+          .disabled(store.working)
+        Button("开启待办到点通知") {
+          Task { await store.reminders.requestPermission() }
+        }
+        Divider()
+        Button("断开连接", role: .destructive) { store.disconnect() }
+          .disabled(store.working)
+      } label: {
+        Label(label, systemImage: "person.crop.circle")
+      }
+      .help("云乐坊账号与备份")
+      .accessibilityIdentifier("todo-account-menu")
+    }
+  }
+
+  @ViewBuilder
+  private var inspectorToggleButton: some View {
+    let base = Button {
+      inspectorPresented.toggle()
+    } label: {
+      Label("检查器", systemImage: "sidebar.trailing")
+    }
+    .help(presentation == .standaloneWindow ? "显示或隐藏详情栏（⌥⌘I）" : "显示或隐藏详情栏")
+    .accessibilityIdentifier("todo-toggle-inspector")
+
+    if presentation == .standaloneWindow {
+      base.keyboardShortcut("i", modifiers: [.command, .option])
+    } else {
+      base
     }
   }
 
@@ -341,8 +535,13 @@ struct YunleTodoView: View {
     return String(format: String(appLocalized: "%lld 项未完成"), open)
   }
 
+  static func consumesPendingFocus(for presentation: Presentation) -> Bool {
+    presentation == .standaloneWindow
+  }
+
   private func consumePendingFocus() {
-    guard let targetID = store.pendingFocusTaskID,
+    guard Self.consumesPendingFocus(for: presentation),
+          let targetID = store.pendingFocusTaskID,
           let task = store.records[targetID],
           task.kind == .task,
           task.deletedAt == nil else {
@@ -361,8 +560,8 @@ struct YunleTodoView: View {
 
   private func openQuickLook(_ item: TodoAttachmentItem) {
     do {
-      let url = try TodoAttachmentPreviewer.shared.prepareQuickLookURL(for: item)
-      TodoAttachmentPreviewer.shared.removeQuickLookFiles(except: url)
+      let url = try TodoAttachmentPreviewer.shared.prepareQuickLookURL(for: item, ownerID: quickLookOwnerID)
+      TodoAttachmentPreviewer.shared.removeQuickLookFiles(ownedBy: quickLookOwnerID, except: url)
       quickLookURLs = [url]
       quickLookURL = url
     } catch {
@@ -461,5 +660,24 @@ private struct TodoNamePromptSheet: View {
       store.renameGroup(group.id, name: clean)
     }
     dismiss()
+  }
+}
+
+private struct TodoPresentationFrameModifier: ViewModifier {
+  let presentation: YunleTodoView.Presentation
+
+  @ViewBuilder
+  func body(content: Content) -> some View {
+    if presentation == .standaloneWindow {
+      content
+        .frame(minWidth: 780, minHeight: 520)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("yunle-todos-window")
+    } else {
+      content
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("yunle-todos-embedded")
+    }
   }
 }

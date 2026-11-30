@@ -16,12 +16,13 @@ struct TodoInspectorView: View {
   @State private var noteDraft = ""
   @State private var titleDirty = false
   @State private var noteDirty = false
-  @State private var unsavedDrafts: [UUID: (title: String?, note: String?, editingHTML: Bool)] = [:]
+  @State private var unsavedDrafts: [UUID: TodoDraftSnapshot] = [:]
   @State private var editingHTMLAsPlain = false
   @State private var newStepTitle = ""
   @State private var editingStepID: String?
   @State private var editingStepTitle = ""
   @State private var debounceTask: Task<Void, Never>?
+  @State private var inspectorRegistrationID = UUID()
 
   @State private var pickingCustomDue = false
   @State private var customDueDate: Date = .now
@@ -54,16 +55,18 @@ struct TodoInspectorView: View {
       }
     }
     .onAppear {
+      let retained = store.takeRetainedUnsavedDrafts()
+      if !retained.isEmpty {
+        for (id, draft) in retained where unsavedDrafts[id] == nil {
+          unsavedDrafts[id] = draft
+        }
+      }
       registerFlushHook()
       syncDraftsFromTask(task)
     }
     .onChange(of: taskID) { oldID, newID in
-      if let oldID, !flushDraftsSync(for: oldID) {
-        unsavedDrafts[oldID] = (
-          titleDirty ? titleDraft : nil,
-          noteDirty ? noteDraft : nil,
-          editingHTMLAsPlain
-        )
+      if let oldID, !flushDraftsSync(for: oldID), let snapshot = currentDraftSnapshot(for: oldID) {
+        unsavedDrafts[oldID] = snapshot
       }
       syncDraftsFromTask(newID.flatMap { store.records[$0] })
     }
@@ -75,8 +78,14 @@ struct TodoInspectorView: View {
       syncDraftsFromTask(task)
     }
     .onDisappear {
-      _ = flushDraftsSync(for: taskID)
-      store.onFlushDrafts = nil
+      if !flushDraftsSync(for: taskID) {
+        var remaining = unsavedDrafts
+        if let taskID, let snapshot = currentDraftSnapshot(for: taskID) {
+          remaining[taskID] = snapshot
+        }
+        store.retainUnsavedDrafts(remaining)
+      }
+      store.unregisterFlushDraftsHandler(id: inspectorRegistrationID)
     }
   }
 
@@ -691,7 +700,7 @@ struct TodoInspectorView: View {
   // MARK: - Draft Synchronization & Helpers
 
   private func registerFlushHook() {
-    store.onFlushDrafts = { [weak store] in
+    store.registerFlushDraftsHandler(id: inspectorRegistrationID) { [weak store] in
       guard let store else { return true }
       return flushDraftsAgainstStore(store, targetTaskID: taskID)
     }
@@ -749,25 +758,27 @@ struct TodoInspectorView: View {
     return flushDraftsAgainstStore(store, targetTaskID: targetID)
   }
 
+  private func currentDraftSnapshot(for targetTaskID: UUID) -> TodoDraftSnapshot? {
+    guard let currentUID = store.currentAccountUID,
+          draftSessionKey == "\(currentUID):\(targetTaskID.uuidString)" else {
+      return nil
+    }
+    let cleanStep = editingStepTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+    let snapshot = TodoDraftSnapshot(
+      title: titleDirty ? titleDraft : nil,
+      note: noteDirty ? noteDraft : nil,
+      editingHTML: editingHTMLAsPlain,
+      stepRenameID: (!cleanStep.isEmpty ? editingStepID : nil),
+      stepRenameTitle: (!cleanStep.isEmpty ? cleanStep : nil)
+    )
+    return snapshot.isEmpty ? nil : snapshot
+  }
+
   private func flushDraftsAgainstStore(_ targetStore: YunleTodoStore, targetTaskID: UUID?) -> Bool {
     // First retry any previously failed drafts for other tasks so app termination never drops them silently.
     var allSaved = true
     for (pendingID, draft) in unsavedDrafts where pendingID != targetTaskID {
-      guard let record = targetStore.records[pendingID], record.kind == .task, record.deletedAt == nil else {
-        unsavedDrafts.removeValue(forKey: pendingID)
-        continue
-      }
-      var pendingPatch: [String: TodoPatchValue] = [:]
-      if let title = draft.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty, title != record.title {
-        pendingPatch["title"] = .set(.string(String(title.prefix(512))))
-      }
-      if let note = draft.note, (!record.bodyIsHTML || draft.editingHTML) {
-        let existingBody = record.body ?? ""
-        if note != existingBody && !(existingBody.isEmpty && note.isEmpty) {
-          pendingPatch["body"] = note.isEmpty ? .remove : .set(.object(["contentType": .string("text"), "content": .string(note)]))
-        }
-      }
-      if pendingPatch.isEmpty || targetStore.patchTask(pendingID, patch: pendingPatch) {
+      if targetStore.applyDraftSnapshot(draft, to: pendingID) {
         unsavedDrafts.removeValue(forKey: pendingID)
       } else {
         allSaved = false
@@ -783,48 +794,17 @@ struct TodoInspectorView: View {
       return allSaved
     }
 
-    var patch: [String: TodoPatchValue] = [:]
-    if titleDirty {
-      let trimmedTitle = titleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-      if !trimmedTitle.isEmpty && trimmedTitle != current.title {
-        patch["title"] = .set(.string(String(trimmedTitle.prefix(512))))
-      }
-    }
-
-    if noteDirty && (!current.bodyIsHTML || editingHTMLAsPlain) {
-      let existingBody = current.body ?? ""
-      if noteDraft != existingBody && !(existingBody.isEmpty && noteDraft.isEmpty) {
-        if noteDraft.isEmpty {
-          patch["body"] = .remove
-        } else {
-          patch["body"] = .set(.object(["contentType": .string("text"), "content": .string(noteDraft)]))
-        }
-      }
-    }
-
-    if let stepID = editingStepID {
-      let cleanStep = editingStepTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-      if !cleanStep.isEmpty {
-        if targetStore.renameChecklistItem(targetTaskID, itemID: stepID, title: cleanStep) {
-          editingStepID = nil
-        } else {
-          allSaved = false
-        }
-      } else {
-        editingStepID = nil
-      }
-    }
-
-    guard !patch.isEmpty else {
+    guard let snapshot = currentDraftSnapshot(for: targetTaskID) else {
       titleDirty = false
       noteDirty = false
       unsavedDrafts.removeValue(forKey: targetTaskID)
       return allSaved
     }
-    let persisted = targetStore.patchTask(targetTaskID, patch: patch)
+    let persisted = targetStore.applyDraftSnapshot(snapshot, to: targetTaskID)
     if persisted {
       titleDirty = false
       noteDirty = false
+      editingStepID = nil
       unsavedDrafts.removeValue(forKey: targetTaskID)
     }
     return allSaved && persisted

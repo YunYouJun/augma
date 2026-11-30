@@ -18,13 +18,14 @@ struct AugmaExtension: Identifiable {
   var id: String { module.rawValue }
   var title: String { module.title }
 
-  static let catalog: [Self] = ([.notes, .focus, .actions, .monitor, .space, .weather, .audio,
+  static let catalog: [Self] = ([.notes, .todo, .focus, .actions, .monitor, .space, .weather, .audio,
     .navigation, .camera, .browser, .commands, .device, .notifications, .settings] as [DemoModule])
     .map { Self(module: $0) }
 
   var detail: String {
     switch module {
     case .notes: String(appLocalized: "快速捕获笔记和待办。")
+    case .todo: String(appLocalized: "管理我的一天、计划内、提醒与重复待办。")
     case .focus: String(appLocalized: "专注计时、暂停和延长。")
     case .actions: String(appLocalized: "用文字或快捷入口执行日常操作。")
     case .monitor: String(appLocalized: "查看内存、CPU、磁盘和网络状态。")

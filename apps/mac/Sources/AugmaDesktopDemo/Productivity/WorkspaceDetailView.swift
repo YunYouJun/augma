@@ -3,6 +3,7 @@ import SwiftUI
 struct WorkspaceDetailView: View {
   @ObservedObject var model: NativeDemoModel
   let store: WorkspaceStore
+  let todos: YunleTodoStore
   let commands: WorkspaceCommands
   let monitor: SystemMonitorStore
   let weather: WeatherStore
@@ -10,12 +11,14 @@ struct WorkspaceDetailView: View {
   let audio: NativeAudioStore
   let maps: NativeMapStore
   let camera: NativeCameraStore
+  var openStandaloneTodos: () -> Void = {}
 
   var body: some View {
     ZStack {
       if !model.isImmersive {
         switch model.selection {
         case .notes: QuickNotesView(store: store, commands: commands)
+        case .todo: YunleTodoView(store: todos, presentation: .embeddedMain, onOpenStandalone: openStandaloneTodos)
         case .focus: FocusTimerView(store: store, commands: commands)
         case .actions: WorkspaceCommandView(commands: commands, store: store)
         case .monitor: SystemMonitorView(store: monitor, craftHub: model.space.projects.craftHub)

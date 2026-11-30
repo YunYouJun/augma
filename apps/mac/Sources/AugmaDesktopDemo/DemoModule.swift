@@ -1,7 +1,7 @@
 import Foundation
 
 enum DemoModule: String, CaseIterable, Identifiable {
-  case notes, focus, actions, monitor
+  case notes, todo, focus, actions, monitor
   case weather, audio, space, camera, navigation, browser
   case notifications, settings, commands, device, market, library, plugin
 
@@ -9,7 +9,7 @@ enum DemoModule: String, CaseIterable, Identifiable {
 
   static let dock: [DemoModule] = [.weather, .audio, .space, .camera, .navigation, .browser]
   static let system: [DemoModule] = [.monitor, .market, .library, .notifications, .settings, .commands, .device]
-  static let productivity: [DemoModule] = [.notes, .focus, .actions]
+  static let productivity: [DemoModule] = [.notes, .todo, .focus, .actions]
   // Keep existing Command-1…9 destinations stable when adding discovery entries.
   static let applications = dock + system.filter { ![.monitor, .market, .library].contains($0) } + [.market, .library]
   var isProductivity: Bool { Self.productivity.contains(self) }
@@ -19,6 +19,7 @@ enum DemoModule: String, CaseIterable, Identifiable {
   var localizationKey: String {
     switch self {
     case .notes: "快速记录"
+    case .todo: "待办"
     case .focus: "专注计时"
     case .actions: "快捷指令"
     case .monitor: "系统监控"
@@ -41,6 +42,7 @@ enum DemoModule: String, CaseIterable, Identifiable {
   var symbol: String {
     switch self {
     case .notes: "square.and.pencil"
+    case .todo: "checklist"
     case .focus: "timer"
     case .actions: "command"
     case .monitor: "gauge.with.dots.needle.50percent"

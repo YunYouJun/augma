@@ -3363,6 +3363,125 @@
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Productivity/Todo/TodoRowView.swift",
       "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+    },
+    {
+      "id": "yunle-todos-embedded",
+      "role": "group",
+      "label": null,
+      "scene": "panel:todo",
+      "actions": [
+        "readValue"
+      ],
+      "access": "read",
+      "preconditions": [],
+      "disabledWhen": null,
+      "idempotent": true,
+      "reviewed": false,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/Productivity/YunleTodoView.swift",
+      "notes": "Embedded main-window YunLeFun Todo container."
+    },
+    {
+      "id": "todo-embedded-sidebar-toggle",
+      "role": "button",
+      "label": "清单栏",
+      "scene": "panel:todo",
+      "actions": [
+        "press"
+      ],
+      "access": "write",
+      "preconditions": [],
+      "disabledWhen": null,
+      "idempotent": false,
+      "reviewed": false,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/Productivity/YunleTodoView.swift",
+      "notes": "Toggle embedded Todo lists sidebar."
+    },
+    {
+      "id": "todo-embedded-search",
+      "role": "textField",
+      "label": null,
+      "scene": "panel:todo",
+      "actions": [
+        "setValue"
+      ],
+      "access": "write",
+      "preconditions": [],
+      "disabledWhen": null,
+      "idempotent": true,
+      "reviewed": false,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/Productivity/YunleTodoView.swift",
+      "notes": "Inline search field in embedded main-window Todo."
+    },
+    {
+      "id": "todo-open-standalone",
+      "role": "button",
+      "label": "在独立窗口打开",
+      "scene": "panel:todo",
+      "actions": [
+        "press"
+      ],
+      "access": "write",
+      "preconditions": [],
+      "disabledWhen": null,
+      "idempotent": false,
+      "reviewed": false,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/Productivity/YunleTodoView.swift",
+      "notes": "Open standalone YunLeFun Todo window."
+    },
+    {
+      "id": "todo-compact-panel",
+      "role": "group",
+      "label": null,
+      "scene": "panel:todo",
+      "actions": [
+        "readValue"
+      ],
+      "access": "read",
+      "preconditions": [],
+      "disabledWhen": null,
+      "idempotent": true,
+      "reviewed": false,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoCompactPanelView.swift",
+      "notes": "Immersive Mode compact Todo panel."
+    },
+    {
+      "id": "todo-compact-search",
+      "role": "textField",
+      "label": null,
+      "scene": "panel:todo",
+      "actions": [
+        "setValue"
+      ],
+      "access": "write",
+      "preconditions": [],
+      "disabledWhen": null,
+      "idempotent": true,
+      "reviewed": false,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoCompactPanelView.swift",
+      "notes": "Search field in Immersive compact Todo panel."
+    },
+    {
+      "id": "todo-compact-open-standalone",
+      "role": "button",
+      "label": "在独立窗口打开",
+      "scene": "panel:todo",
+      "actions": [
+        "press"
+      ],
+      "access": "write",
+      "preconditions": [],
+      "disabledWhen": null,
+      "idempotent": false,
+      "reviewed": false,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoCompactPanelView.swift",
+      "notes": "Open standalone YunLeFun Todo window from Immersive compact panel."
     }
   ]
 }

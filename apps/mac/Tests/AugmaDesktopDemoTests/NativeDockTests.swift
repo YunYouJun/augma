@@ -49,7 +49,7 @@ final class NativeDockTests: XCTestCase {
     withDefaults { defaults in
       defaults.set(["docs", "unknown", "mirror", "docs"], forKey: NativeDockStore.storageKey)
       let dock = NativeDockStore(defaults: defaults)
-      XCTAssertEqual(dock.items, [.docs, .mirror, .market, .library])
+      XCTAssertEqual(dock.items, [.docs, .mirror, .todo, .market, .library])
       XCTAssertTrue(dock.removedItems.contains(.weather))
       dock.beginDrag(.weather)
       XCTAssertNil(dock.draggedItem)
@@ -61,13 +61,26 @@ final class NativeDockTests: XCTestCase {
     withDefaults { defaults in
       defaults.set(["mirror", "weather", "browser", "docs"], forKey: NativeDockStore.storageKey)
       let dock = NativeDockStore(defaults: defaults)
-      XCTAssertEqual(dock.items, [.mirror, .weather, .market, .library, .browser, .docs])
+      XCTAssertEqual(dock.items, [.mirror, .weather, .todo, .market, .library, .browser, .docs])
       XCTAssertEqual(defaults.integer(forKey: NativeDockStore.storageVersionKey), NativeDockStore.currentStorageVersion)
 
       dock.remove(.market)
       XCTAssertEqual(NativeDockStore(defaults: defaults).items,
-                     [.mirror, .weather, .library, .browser, .docs],
+                     [.mirror, .weather, .todo, .library, .browser, .docs],
                      "A migrated entry removed by the user must stay removed")
+    }
+  }
+
+  func testV2LayoutReceivesTodoWithoutReAddingRemovedDiscoveryEntries() {
+    withDefaults { defaults in
+      defaults.set(["mirror", "hud", "browser", "docs"], forKey: NativeDockStore.storageKey)
+      defaults.set(2, forKey: NativeDockStore.storageVersionKey)
+      let dock = NativeDockStore(defaults: defaults)
+      XCTAssertEqual(dock.items, [.mirror, .hud, .todo, .browser, .docs])
+      XCTAssertEqual(defaults.integer(forKey: NativeDockStore.storageVersionKey), 3)
+
+      dock.remove(.todo)
+      XCTAssertEqual(NativeDockStore(defaults: defaults).items, [.mirror, .hud, .browser, .docs])
     }
   }
 

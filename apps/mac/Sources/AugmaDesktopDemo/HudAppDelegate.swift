@@ -64,9 +64,21 @@ final class HudAppDelegate: NSObject, NSApplicationDelegate {
   private var capturePanel: HudPanel?
   private var terminationSignal: DispatchSourceSignal?
   private var pendingImmersiveReveal = false
-  private lazy var immersiveOverlay = ImmersiveOverlayController(model: model, workspace: workspace, commands: commands,
-                                                               monitor: monitor, weather: weather, preferences: preferences, audio: audio,
-                                                               maps: maps, camera: camera, dock: dock, menuBarShelf: menuBarShelf)
+  private lazy var immersiveOverlay = ImmersiveOverlayController(
+    model: model, workspace: workspace, todos: captures.todos, commands: commands,
+    monitor: monitor, weather: weather, preferences: preferences, audio: audio,
+    maps: maps, camera: camera, dock: dock, menuBarShelf: menuBarShelf,
+    openStandaloneTodos: { [weak self] in
+      self?.openStandaloneTodosFromImmersive()
+    }
+  )
+
+  private func openStandaloneTodosFromImmersive() {
+    if model.immersiveVisible {
+      immersiveOverlay.hide(restoreFocus: false)
+    }
+    captures.openDestination(.yunleTodo)
+  }
   private let logger = Logger(subsystem: "cn.yunyoujun.augma.desktop-demo", category: "lifecycle")
 
   func applicationDidFinishLaunching(_ notification: Notification) {

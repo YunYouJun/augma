@@ -51,6 +51,8 @@ final class ImmersiveOverlayController: NSObject {
   private let maps: NativeMapStore
   private let camera: NativeCameraStore
   private let dock: NativeDockStore
+  private let todos: YunleTodoStore
+  private let openStandaloneTodos: () -> Void
   private let menuBarShelf: MenuBarShelfStore
   private var interactiveRegions: [CGRect] = []
   private var globalMouseMonitor: Any?
@@ -62,11 +64,13 @@ final class ImmersiveOverlayController: NSObject {
   private var clockObservation: AnyCancellable?
   private var dockInsetObservation: AnyCancellable?
 
-  init(model: HudModel, workspace: WorkspaceStore, commands: WorkspaceCommands,
+  init(model: HudModel, workspace: WorkspaceStore, todos: YunleTodoStore, commands: WorkspaceCommands,
        monitor: SystemMonitorStore, weather: WeatherStore, preferences: NativePreferencesStore, audio: NativeAudioStore,
-       maps: NativeMapStore, camera: NativeCameraStore, dock: NativeDockStore, menuBarShelf: MenuBarShelfStore) {
+       maps: NativeMapStore, camera: NativeCameraStore, dock: NativeDockStore, menuBarShelf: MenuBarShelfStore,
+       openStandaloneTodos: @escaping () -> Void = {}) {
     self.model = model
     self.workspace = workspace
+    self.todos = todos
     self.commands = commands
     self.monitor = monitor
     self.weather = weather
@@ -76,6 +80,7 @@ final class ImmersiveOverlayController: NSObject {
     self.camera = camera
     self.dock = dock
     self.menuBarShelf = menuBarShelf
+    self.openStandaloneTodos = openStandaloneTodos
     super.init()
     menuBarShelf.onExitImmersive = { [weak self] in self?.stop() }
     menuBarShelf.onNextImmersiveControl = { [weak self] in self?.focusNextControl() }
@@ -123,7 +128,8 @@ final class ImmersiveOverlayController: NSObject {
       toggleInteraction: { [weak self] in self?.toggleInteraction() }, exit: { [weak self] in self?.stop() }
     ))
     makeChrome(.dock, screen: screen, content: ImmersiveDockView(
-      session: session, preferences: preferences, camera: camera, dock: dock, select: { [weak self] in self?.select($0) }
+      session: session, preferences: preferences, camera: camera, dock: dock, todos: todos,
+      openStandaloneTodos: openStandaloneTodos, select: { [weak self] in self?.select($0) }
     ))
 
     NotificationCenter.default.addObserver(self, selector: #selector(screenDidChange), name: NSApplication.didChangeScreenParametersNotification, object: nil)
@@ -159,9 +165,10 @@ final class ImmersiveOverlayController: NSObject {
     updateScreenFrames()
     presentation.show(windows: presentationWindows, reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) { playsLinkStart in
       canvas.contentView = NSHostingView(rootView: ImmersiveCanvasView(
-        session: session, preferences: preferences, menuBarShelf: menuBarShelf, workspace: workspace, commands: commands,
+        session: session, preferences: preferences, menuBarShelf: menuBarShelf, workspace: workspace, todos: todos, commands: commands,
         monitor: monitor, weather: weather, audio: audio, maps: maps, camera: camera,
         playsLinkStart: playsLinkStart,
+        openStandaloneTodos: openStandaloneTodos,
         onInteractiveRegionsChanged: { [weak self] regions in
           guard let self, self.interactiveRegions != regions else { return }
           self.interactiveRegions = regions

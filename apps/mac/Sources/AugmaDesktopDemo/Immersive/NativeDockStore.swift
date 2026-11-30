@@ -10,12 +10,12 @@ struct AugmaPluginShortcut: Codable, Hashable {
 }
 
 enum NativeDockItem: RawRepresentable, CaseIterable, Hashable, Identifiable {
-  case mirror, weather, hud, audio, space, camera, navigation, market, library, browser, github, docs
+  case mirror, weather, hud, todo, audio, space, camera, navigation, market, library, browser, github, docs
   case feature(DemoModule)
   case application(InstalledApplication)
   case plugin(AugmaPluginShortcut)
 
-  static let allCases: [Self] = [.mirror, .weather, .hud, .audio, .space, .camera, .navigation, .market, .library, .browser, .github, .docs]
+  static let allCases: [Self] = [.mirror, .weather, .hud, .todo, .audio, .space, .camera, .navigation, .market, .library, .browser, .github, .docs]
 
   init(module: DemoModule) {
     self = Self.allCases.first { $0.module == module } ?? .feature(module)
@@ -45,6 +45,7 @@ enum NativeDockItem: RawRepresentable, CaseIterable, Hashable, Identifiable {
     case .mirror: "mirror"
     case .weather: "weather"
     case .hud: "hud"
+    case .todo: "todo"
     case .audio: "audio"
     case .space: "space"
     case .camera: "camera"
@@ -105,7 +106,7 @@ enum NativeDockItem: RawRepresentable, CaseIterable, Hashable, Identifiable {
 final class NativeDockStore: ObservableObject {
   static let storageKey = "augma.dock.items.v1"
   static let storageVersionKey = "augma.dock.items.version"
-  static let currentStorageVersion = 2
+  static let currentStorageVersion = 3
   @Published private(set) var items: [NativeDockItem]
   @Published private(set) var draggedItem: NativeDockItem?
   @Published private(set) var previewItems: [NativeDockItem]?
@@ -121,8 +122,12 @@ final class NativeDockStore: ObservableObject {
     if let saved = defaults.stringArray(forKey: Self.storageKey) {
       var seen = Set<String>()
       var restored = saved.compactMap(NativeDockItem.init(rawValue:)).filter { seen.insert($0.id).inserted }
-      if defaults.integer(forKey: Self.storageVersionKey) < Self.currentStorageVersion {
-        restored = Self.merging([.market, .library], into: restored)
+      let savedVersion = defaults.integer(forKey: Self.storageVersionKey)
+      if savedVersion < Self.currentStorageVersion {
+        var additions: [NativeDockItem] = []
+        if savedVersion < 2 { additions += [.market, .library] }
+        if savedVersion < 3 { additions += [.todo] }
+        restored = Self.merging(additions, into: restored)
         defaults.set(restored.map(\.rawValue), forKey: Self.storageKey)
         defaults.set(Self.currentStorageVersion, forKey: Self.storageVersionKey)
       }

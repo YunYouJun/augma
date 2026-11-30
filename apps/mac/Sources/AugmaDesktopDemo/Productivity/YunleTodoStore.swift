@@ -75,6 +75,18 @@ struct TodoPlannedSection: Identifiable {
   var id: Int { bucket.id }
 }
 
+struct TodoDraftSnapshot: Equatable {
+  var title: String?
+  var note: String?
+  var editingHTML: Bool = false
+  var stepRenameID: String?
+  var stepRenameTitle: String?
+
+  var isEmpty: Bool {
+    title == nil && note == nil && stepRenameID == nil
+  }
+}
+
 @MainActor
 final class YunleTodoStore: ObservableObject {
   @Published private(set) var accountLabel: String?
@@ -99,7 +111,8 @@ final class YunleTodoStore: ObservableObject {
   }
 
   let reminders: TodoReminderScheduler
-  var onFlushDrafts: (() -> Bool)?
+  private var flushDraftHandlers: [UUID: () -> Bool] = [:]
+  private var retainedUnsavedDrafts: [String: [UUID: TodoDraftSnapshot]] = [:]
 
   var connected: Bool { accountLabel != nil }
   var currentAccountUID: String? { account?.uid }
@@ -152,12 +165,15 @@ final class YunleTodoStore: ObservableObject {
 
   func restore() {
     guard !restored else { return }
-    restored = true
+    error = nil
     do {
       if let saved = try vault.load(), saved.matchesIssuer {
         setAccount(saved, clearNotifications: false)
       }
-    } catch { self.error = error.localizedDescription }
+      restored = true
+    } catch {
+      self.error = error.localizedDescription
+    }
   }
 
   func disconnect() {
@@ -211,6 +227,7 @@ final class YunleTodoStore: ObservableObject {
     occurrenceSuccessors = [:]
     pendingNotificationActions = []
     undoRecurringBanner = nil
+    retainedUnsavedDrafts.removeAll()
     cursor = "0"
     hasSynced = false
     syncing = false
@@ -759,6 +776,7 @@ final class YunleTodoStore: ObservableObject {
     if pendingFileUnavailable { loadPending(uid) }
     guard !pendingFileUnavailable else { return }
     queueErrorPaused = false
+    _ = flushDrafts()
     _ = await waitForQueueDrain()
   }
 
@@ -1301,6 +1319,52 @@ final class YunleTodoStore: ObservableObject {
     (migrationFiles[taskID] ?? []).map(\.filename)
   }
 
+  /// Incomplete tasks in My Day or already overdue, shown as the Dock badge when signed in.
+  func dockBadgeCount(now: Date = .now, calendar: Calendar = .current) -> Int {
+    guard connected else { return 0 }
+    return tasks.reduce(into: 0) { count, task in
+      guard !task.completed, task.isInMyDay(on: now, calendar: calendar) || task.isOverdue(now: now, calendar: calendar) else {
+        return
+      }
+      count += 1
+    }
+  }
+
+  /// Deterministic top incomplete tasks for the Dock icon's context menu.
+  func dockQuickTasks(limit: Int = 5, now: Date = .now, calendar: Calendar = .current) -> [YunleTodoRecord] {
+    guard connected, limit > 0 else { return [] }
+    let incomplete = tasks.filter { !$0.completed }
+    let primary = incomplete.filter {
+      $0.isInMyDay(on: now, calendar: calendar) || $0.isOverdue(now: now, calendar: calendar)
+    }
+    let candidates: [YunleTodoRecord]
+    if !primary.isEmpty {
+      candidates = primary
+    } else {
+      candidates = incomplete.filter { task in
+        task.important || (task.dueDate(calendar: calendar).map { calendar.isDate($0, inSameDayAs: now) } ?? false)
+      }
+    }
+    let sorted = candidates.sorted { lhs, rhs in
+      let lhsOverdue = lhs.isOverdue(now: now, calendar: calendar)
+      let rhsOverdue = rhs.isOverdue(now: now, calendar: calendar)
+      if lhsOverdue != rhsOverdue { return lhsOverdue && !rhsOverdue }
+      if lhs.important != rhs.important { return lhs.important && !rhs.important }
+      let lhsDue = lhs.dueDate(calendar: calendar)
+      let rhsDue = rhs.dueDate(calendar: calendar)
+      switch (lhsDue, rhsDue) {
+      case let (l?, r?) where l != r: return l < r
+      case (_?, nil): return true
+      case (nil, _?): return false
+      default: break
+      }
+      let titleOrder = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
+      if titleOrder != .orderedSame { return titleOrder == .orderedAscending }
+      return lhs.id.uuidString.lowercased() < rhs.id.uuidString.lowercased()
+    }
+    return Array(sorted.prefix(limit))
+  }
+
   func filteredAndSortedTasks(scope: TodoScope,
                               search: String,
                               includeCompleted: Bool,
@@ -1461,8 +1525,77 @@ final class YunleTodoStore: ObservableObject {
     }
   }
 
+  func registerFlushDraftsHandler(id: UUID, handler: @escaping () -> Bool) {
+    flushDraftHandlers[id] = handler
+  }
+
+  func unregisterFlushDraftsHandler(id: UUID) {
+    flushDraftHandlers.removeValue(forKey: id)
+  }
+
+  func retainUnsavedDrafts(_ drafts: [UUID: TodoDraftSnapshot]) {
+    guard let uid = account?.uid else { return }
+    for (taskID, draft) in drafts where !draft.isEmpty {
+      retainedUnsavedDrafts[uid, default: [:]][taskID] = draft
+    }
+  }
+
+  func takeRetainedUnsavedDrafts() -> [UUID: TodoDraftSnapshot] {
+    guard let uid = account?.uid else { return [:] }
+    return retainedUnsavedDrafts.removeValue(forKey: uid) ?? [:]
+  }
+
+  @discardableResult
+  func applyDraftSnapshot(_ draft: TodoDraftSnapshot, to taskID: UUID) -> Bool {
+    guard let record = records[taskID], record.kind == .task, record.deletedAt == nil else {
+      return true
+    }
+    var patch: [String: TodoPatchValue] = [:]
+    if let title = draft.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty, title != record.title {
+      patch["title"] = .set(.string(String(title.prefix(512))))
+    }
+    if let note = draft.note, (!record.bodyIsHTML || draft.editingHTML) {
+      let existingBody = record.body ?? ""
+      if note != existingBody && !(existingBody.isEmpty && note.isEmpty) {
+        patch["body"] = note.isEmpty ? .remove : .set(.object(["contentType": .string("text"), "content": .string(note)]))
+      }
+    }
+    var allSaved = true
+    if let stepID = draft.stepRenameID,
+       let cleanStep = draft.stepRenameTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+       !cleanStep.isEmpty {
+      if !renameChecklistItem(taskID, itemID: stepID, title: cleanStep) {
+        allSaved = false
+      }
+    }
+    if !patch.isEmpty {
+      if !patchTask(taskID, patch: patch) {
+        allSaved = false
+      }
+    }
+    return allSaved
+  }
+
   func flushDrafts() -> Bool {
-    onFlushDrafts?() ?? true
+    var allOK = flushDraftHandlers.values.reduce(true) { ok, handler in
+      let flushed = handler()
+      return ok && flushed
+    }
+    if let uid = account?.uid, let stored = retainedUnsavedDrafts[uid], !stored.isEmpty {
+      var remaining: [UUID: TodoDraftSnapshot] = [:]
+      for (taskID, draft) in stored {
+        if !applyDraftSnapshot(draft, to: taskID) {
+          remaining[taskID] = draft
+          allOK = false
+        }
+      }
+      if remaining.isEmpty {
+        retainedUnsavedDrafts.removeValue(forKey: uid)
+      } else {
+        retainedUnsavedDrafts[uid] = remaining
+      }
+    }
+    return allOK
   }
 }
 

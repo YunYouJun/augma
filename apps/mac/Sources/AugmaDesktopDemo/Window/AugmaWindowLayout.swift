@@ -28,8 +28,16 @@ struct AugmaWindowLayout<Content: View>: View {
     // Clipping the content pane here would cut off the system's blurred transition.
     .safeAreaBar(edge: .top, spacing: 12) { header }
     .safeAreaBar(edge: .bottom, spacing: 12) {
-      ImmersiveDockView(session: model, preferences: preferences, camera: appDelegate.camera, dock: appDelegate.dock, select: select)
-        .frame(height: 82)
+      ImmersiveDockView(
+        session: model,
+        preferences: preferences,
+        camera: appDelegate.camera,
+        dock: appDelegate.dock,
+        todos: appDelegate.captures.todos,
+        openStandaloneTodos: { appDelegate.captures.openDestination(.yunleTodo) },
+        select: select
+      )
+      .frame(height: 82)
     }
     .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
     .padding(.horizontal, 16)

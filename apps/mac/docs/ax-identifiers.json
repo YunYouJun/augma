@@ -819,6 +819,31 @@
       "declaredVia": "accessibilityIdentifier"
     },
     {
+      "id": "todo-compact-open-standalone",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoCompactPanelView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "id": "todo-compact-panel",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoCompactPanelView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "id": "todo-compact-search",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoCompactPanelView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "id": "todo-embedded-search",
+      "source": "AugmaDesktopDemo/Productivity/YunleTodoView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "id": "todo-embedded-sidebar-toggle",
+      "source": "AugmaDesktopDemo/Productivity/YunleTodoView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
       "id": "todo-inspector",
       "source": "AugmaDesktopDemo/Productivity/Todo/TodoInspectorView.swift",
       "declaredVia": "accessibilityIdentifier"
@@ -841,6 +866,11 @@
     {
       "id": "todo-new-list",
       "source": "AugmaDesktopDemo/Productivity/Todo/TodoSidebarView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "id": "todo-open-standalone",
+      "source": "AugmaDesktopDemo/Productivity/YunleTodoView.swift",
       "declaredVia": "accessibilityIdentifier"
     },
     {
@@ -921,6 +951,11 @@
     {
       "id": "workspace-command-input",
       "source": "AugmaDesktopDemo/Productivity/WorkspaceCommandView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "id": "yunle-todos-embedded",
+      "source": "AugmaDesktopDemo/Productivity/YunleTodoView.swift",
       "declaredVia": "accessibilityIdentifier"
     },
     {

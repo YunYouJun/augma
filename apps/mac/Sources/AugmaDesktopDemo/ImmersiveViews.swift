@@ -6,6 +6,7 @@ struct ImmersiveCanvasView: View {
   @ObservedObject var preferences: NativePreferencesStore
   @ObservedObject var menuBarShelf: MenuBarShelfStore
   let workspace: WorkspaceStore
+  let todos: YunleTodoStore
   let commands: WorkspaceCommands
   let monitor: SystemMonitorStore
   let weather: WeatherStore
@@ -13,6 +14,7 @@ struct ImmersiveCanvasView: View {
   let maps: NativeMapStore
   let camera: NativeCameraStore
   let playsLinkStart: Bool
+  let openStandaloneTodos: () -> Void
   let onInteractiveRegionsChanged: ([CGRect]) -> Void
 
   private var panelVisible: Bool { session.selection != nil && preferences.value.showHud }
@@ -26,11 +28,13 @@ struct ImmersiveCanvasView: View {
       let spaceCanvas = !preferences.value.showHud ? available
         : wide ? CGRect(x: 440, y: available.minY, width: max(200, geometry.size.width - 460), height: min(660, available.height))
         : CGRect(x: 20, y: available.minY, width: available.width, height: min(300, available.height * 0.45))
+      let todoWidth = min(available.width, max(440, available.width * 0.44))
+      let todoHeight = min(available.height, max(660, available.height * 0.85))
       let panel = session.selection == .browser ? available : session.selection == .space && !wide
         ? CGRect(x: 20, y: spaceCanvas.maxY + 16, width: available.width, height: max(0, available.maxY - spaceCanvas.maxY - 16))
         : CGRect(x: 20, y: available.minY,
-                 width: min(session.selection == .audio ? 520 : 400, available.width),
-                 height: min(session.selection == .audio ? 760 : 660, available.height))
+                 width: session.selection == .todo ? todoWidth : min(session.selection == .audio ? 520 : 400, available.width),
+                 height: session.selection == .todo ? todoHeight : min(session.selection == .audio ? 760 : 660, available.height))
       ZStack(alignment: .topLeading) {
         if session.selection == .space {
           NativeSpaceCanvas(store: session.space, preferences: preferences)
@@ -51,8 +55,9 @@ struct ImmersiveCanvasView: View {
             }
             .padding(14)
             Divider()
-            ImmersiveNativePanel(session: session, preferences: preferences, workspace: workspace, commands: commands,
-                                 monitor: monitor, weather: weather, audio: audio, maps: maps, camera: camera)
+            ImmersiveNativePanel(session: session, preferences: preferences, workspace: workspace, todos: todos, commands: commands,
+                                 monitor: monitor, weather: weather, audio: audio, maps: maps, camera: camera,
+                                 openStandaloneTodos: openStandaloneTodos)
               .scrollContentBackground(.hidden)
           }
           .background { ActiveBackdropView().opacity(preferences.value.opacity / 100) }
@@ -86,16 +91,19 @@ private struct ImmersiveNativePanel: View {
   @ObservedObject var session: NativeDemoModel
   let preferences: NativePreferencesStore
   let workspace: WorkspaceStore
+  let todos: YunleTodoStore
   let commands: WorkspaceCommands
   let monitor: SystemMonitorStore
   let weather: WeatherStore
   let audio: NativeAudioStore
   let maps: NativeMapStore
   let camera: NativeCameraStore
+  let openStandaloneTodos: () -> Void
 
   var body: some View {
     switch session.selection {
     case .notes: QuickNotesView(store: workspace, commands: commands)
+    case .todo: TodoCompactPanelView(store: todos, onOpenStandalone: openStandaloneTodos)
     case .focus: FocusTimerView(store: workspace, commands: commands)
     case .actions: WorkspaceCommandView(commands: commands, store: workspace, compact: true)
     case .monitor: SystemMonitorView(store: monitor, craftHub: session.space.projects.craftHub)

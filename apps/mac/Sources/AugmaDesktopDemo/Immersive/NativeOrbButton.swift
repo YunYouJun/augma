@@ -10,6 +10,7 @@ struct NativeOrbButton: View {
   var tint: Color = .augmaCyan
   var selected = false
   var badge = 0
+  var badgeAccessibilityLabel: String? = nil
   var dockTooltip = false
   var applicationIcon: NSImage? = nil
   var diameter: CGFloat = 44
@@ -49,7 +50,7 @@ struct NativeOrbButton: View {
     }
     .buttonStyle(NativeOrbButtonStyle())
     .accessibilityLabel(title)
-    .accessibilityValue(badge > 0 ? String(format: String(appLocalized: "%lld 条未读通知"), badge) : selected ? String(appLocalized: "已选中") : "")
+    .accessibilityValue(badge > 0 ? (badgeAccessibilityLabel ?? String(format: String(appLocalized: "%lld 条未读通知"), badge)) : selected ? String(appLocalized: "已选中") : "")
     .accessibilityIdentifier(identifier)
   }
 }

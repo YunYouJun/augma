@@ -55,11 +55,12 @@ final class TodoAttachmentPreviewer: ObservableObject {
   static let shared = TodoAttachmentPreviewer()
   nonisolated static let maxLightboxPixelSize = 4096
 
+  private static let defaultOwnerID = UUID()
   private let thumbnailCache = NSCache<NSString, NSImage>()
   private let decodeGate = DecodeGate(limit: 2)
   private var sessionToken = UUID()
   private var quickLookSessionID = UUID()
-  private var quickLookURLs: [String: URL] = [:]
+  private var quickLookURLsByOwner: [UUID: [String: URL]] = [:]
 
   private static let rootTempDirectory: URL = FileManager.default.temporaryDirectory.appending(path: "augma-todo-ql", directoryHint: .isDirectory)
 
@@ -96,16 +97,24 @@ final class TodoAttachmentPreviewer: ObservableObject {
   func cleanupCurrentSession() {
     let currentDir = Self.rootTempDirectory.appending(path: currentSessionDirectoryName, directoryHint: .isDirectory)
     try? FileManager.default.removeItem(at: currentDir)
-    quickLookURLs.removeAll()
+    quickLookURLsByOwner.removeAll()
     quickLookSessionID = UUID()
   }
 
-  func removeQuickLookFiles(except keepingURL: URL? = nil) {
+  func removeQuickLookFiles(ownedBy ownerID: UUID = defaultOwnerID, except keepingURL: URL? = nil) {
     let fm = FileManager.default
-    for (key, url) in quickLookURLs {
-      if let keepingURL, url.standardizedFileURL == keepingURL.standardizedFileURL { continue }
+    var remaining: [String: URL] = [:]
+    for (key, url) in quickLookURLsByOwner[ownerID] ?? [:] {
+      if let keepingURL, url.standardizedFileURL == keepingURL.standardizedFileURL {
+        remaining[key] = url
+        continue
+      }
       try? fm.removeItem(at: url)
-      quickLookURLs.removeValue(forKey: key)
+    }
+    if remaining.isEmpty {
+      quickLookURLsByOwner.removeValue(forKey: ownerID)
+    } else {
+      quickLookURLsByOwner[ownerID] = remaining
     }
   }
 
@@ -153,8 +162,8 @@ final class TodoAttachmentPreviewer: ObservableObject {
     return try result.get()
   }
 
-  func prepareQuickLookURL(for item: TodoAttachmentItem) throws -> URL {
-    if let existing = quickLookURLs[item.id], FileManager.default.fileExists(atPath: existing.path) {
+  func prepareQuickLookURL(for item: TodoAttachmentItem, ownerID: UUID = defaultOwnerID) throws -> URL {
+    if let existing = quickLookURLsByOwner[ownerID]?[item.id], FileManager.default.fileExists(atPath: existing.path) {
       return existing
     }
     let bytes = try item.file.verifiedPreviewBytes()
@@ -170,7 +179,7 @@ final class TodoAttachmentPreviewer: ObservableObject {
 
     let tempURL = sessionDir.appending(path: UUID().uuidString.lowercased()).appendingPathExtension(item.file.validatedExtension)
     try bytes.write(to: tempURL, options: .atomic)
-    quickLookURLs[item.id] = tempURL
+    quickLookURLsByOwner[ownerID, default: [:]][item.id] = tempURL
     return tempURL
   }
 

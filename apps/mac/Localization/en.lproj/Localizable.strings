@@ -1834,3 +1834,30 @@
 
 
 "切换云乐坊账号" = "Switch Yunle account";
+
+"管理我的一天、计划内、提醒与重复待办。" = "Manage My Day, Planned, reminders, and recurring tasks.";
+"重点待办" = "Focus Tasks";
+"同步待办" = "Sync Tasks";
+"在独立窗口打开" = "Open in Separate Window";
+"%lld 条我的一天或逾期待办" = "%lld tasks in My Day or overdue";
+"加载已保存账号并同步" = "Load Saved Account & Sync";
+"重试读取账号" = "Retry Loading Account";
+"返回列表" = "Back to List";
+"收起详情" = "Collapse Details";
+"展开详情" = "Expand Details";
+"已展开" = "Expanded";
+"已收起" = "Collapsed";
+"清单栏" = "Lists Sidebar";
+"显示或隐藏清单栏" = "Show or Hide Lists Sidebar";
+"在独立窗口打开云乐坊待办（⌥⌘T）" = "Open YunLeFun Tasks in Separate Window (⌥⌘T)";
+"同步云乐坊待办" = "Sync YunLeFun Tasks";
+"显示或隐藏详情栏" = "Show or Hide Inspector";
+"连接云乐坊以在 Dock 中随手查看与新增待办。" = "Connect YunLeFun to check and capture tasks right from the Dock.";
+"清除" = "Clear";
+"暂无待办" = "No Tasks";
+"在下方输入并按回车，即可快速记下一条待办。" = "Type below and press Return to quickly add a task.";
+"换个关键词试试。" = "Try another keyword.";
+"移出今天" = "Remove from My Day";
+"加入今天" = "Add to My Day";
+"在完整窗口查看" = "View in Full Window";
+"已生成下一期（%@）" = "Next occurrence created (%@)";
