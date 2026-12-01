@@ -143,10 +143,12 @@ final class AugmaPluginLifecycleTests: XCTestCase {
     XCTAssertFalse(dock.items.contains { $0.plugin != nil })
     await plugins.setEnabled(fixture.id, enabled: true)
     first.openPlugin(fixture.id); second.openPlugin(fixture.id)
-    for index in 0..<28 {
+    let initialDockCount = dock.items.count
+    let addedApplications = 28
+    for index in 0..<addedApplications {
       dock.restore(.application(.init(id: "test.\(index)", name: "App", path: "/Applications/App.app")))
     }
-    XCTAssertEqual(dock.items.count, 40)
+    XCTAssertEqual(dock.items.count, initialDockCount + addedApplications)
     plugins.pin(fixture.id)
     XCTAssertEqual(first.selection, .plugin)
     XCTAssertEqual(second.selection, .plugin)
