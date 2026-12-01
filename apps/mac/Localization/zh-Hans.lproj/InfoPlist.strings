@@ -5,3 +5,5 @@
 "NSAppleEventsUsageDescription" = "用于将你主动发送的快速记录保存到 macOS 备忘录。";
 "NSLocationUsageDescription" = "在你点击“使用当前位置”时获取大致位置，以显示当地天气。";
 "NSLocationWhenInUseUsageDescription" = "在你点击“使用当前位置”时获取大致位置，以显示当地天气。";
+"NSCalendarsFullAccessUsageDescription" = "用于在“我的一天”与“计划内”中展示你的 macOS 日历日程，并将你选择的待办添加到日历。";
+"NSCalendarsWriteOnlyAccessUsageDescription" = "用于在你点击“添加到日历”时将待办保存为 macOS 日历日程。";

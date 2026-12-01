@@ -159,6 +159,8 @@ cat >"$APP_CONTENTS/Info.plist" <<PLIST
   <key>NSMicrophoneUsageDescription</key><string>用于识别你主动说出的 Augma 语音指令。</string>
   <key>NSSpeechRecognitionUsageDescription</key><string>用于将你主动说出的指令转换为文字并操作演示界面。</string>
   <key>NSAppleEventsUsageDescription</key><string>用于将你主动发送的快速记录保存到 macOS 备忘录。</string>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>用于在“我的一天”与“计划内”中展示你的 macOS 日历日程，并将你选择的待办添加到日历。</string>
+  <key>NSCalendarsWriteOnlyAccessUsageDescription</key><string>用于在你点击“添加到日历”时将待办保存为 macOS 日历日程。</string>
 </dict>
 </plist>
 PLIST

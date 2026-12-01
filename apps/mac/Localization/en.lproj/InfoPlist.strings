@@ -5,3 +5,5 @@
 "NSAppleEventsUsageDescription" = "Save the quick notes you choose to send to Apple Notes.";
 "NSLocationUsageDescription" = "Augma uses your approximate location to show local weather only when you click “Use Current Location”.";
 "NSLocationWhenInUseUsageDescription" = "Augma uses your approximate location to show local weather only when you click “Use Current Location”.";
+"NSCalendarsFullAccessUsageDescription" = "Augma shows your macOS Calendar events in My Day and Planned and adds tasks you choose to Calendar.";
+"NSCalendarsWriteOnlyAccessUsageDescription" = "Augma saves the tasks you choose to macOS Calendar when you click “Add to Calendar”.";

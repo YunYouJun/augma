@@ -9,6 +9,10 @@ struct TodoRowView: View {
   let isSelected: Bool
   let lists: [YunleTodoRecord]
   let now: Date
+  var meta: TodoTaskDisplayMeta? = nil
+  var showsSelectionHighlight: Bool = true
+  var isDropTargeted: Bool = false
+  var onSelect: (() -> Void)? = nil
 
   let onToggleComplete: () -> Void
   let onToggleImportance: () -> Void
@@ -17,21 +21,37 @@ struct TodoRowView: View {
   let onMoveToList: (UUID?) -> Void
   let onDelete: () -> Void
 
+  @Environment(\.colorScheme) private var colorScheme
   @State private var hovered = false
 
-  private var hasMetadata: Bool {
+  private var rowBackground: Color {
+    guard showsSelectionHighlight else { return .clear }
+    if isDropTargeted {
+      return Color.augmaAccent.opacity(colorScheme == .dark ? 0.18 : 0.11)
+    }
+    if isSelected {
+      return Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.068)
+    }
+    if hovered {
+      return Color.primary.opacity(colorScheme == .dark ? 0.055 : 0.032)
+    }
+    return .clear
+  }
+
+  private func hasMetadata(using resolved: TodoTaskDisplayMeta) -> Bool {
     showListName
-      || record.checklistProgress != nil
-      || record.dueDate() != nil
-      || record.isReminderOn
-      || record.hasRawRecurrence
-      || record.plainBody != nil
+      || resolved.checklistProgress != nil
+      || resolved.dueDate != nil
+      || resolved.isReminderOn
+      || resolved.hasRawRecurrence
+      || resolved.hasBody
       || attachmentCount > 0
       || searchHint != nil
-      || (!record.completed && record.isInMyDay(on: now) && showListName)
   }
 
   var body: some View {
+    let resolvedMeta = meta ?? TodoTaskDisplayMeta(record: record)
+    let showMeta = hasMetadata(using: resolvedMeta)
     HStack(alignment: .center, spacing: 10) {
       Button(action: onToggleComplete) {
         Image(systemName: record.completed ? "checkmark.circle.fill" : "circle")
@@ -51,8 +71,8 @@ struct TodoRowView: View {
           .foregroundStyle(record.completed ? .secondary : .primary)
           .lineLimit(2)
 
-        if hasMetadata {
-          metadataRow
+        if showMeta {
+          metadataRow(using: resolvedMeta)
         }
       }
 
@@ -70,10 +90,25 @@ struct TodoRowView: View {
       .accessibilityIdentifier("todo-star-" + record.id.uuidString.lowercased())
       .accessibilityLabel(record.important ? String(appLocalized: "取消重要标记") : String(appLocalized: "标记为重要"))
     }
-    .padding(.vertical, 4)
-    .contentShape(Rectangle())
+    .padding(.horizontal, showsSelectionHighlight ? 10 : 0)
+    .padding(.vertical, showsSelectionHighlight ? 7 : 4)
+    .background {
+      if showsSelectionHighlight {
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+          .fill(rowBackground)
+      }
+    }
+    .overlay {
+      if showsSelectionHighlight && isDropTargeted {
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+          .stroke(Color.augmaAccent.opacity(0.65), lineWidth: 1.5)
+      }
+    }
+    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     .onHover { hovered = $0 }
-    .draggable(record.id.uuidString)
+    .modifier(TodoOptionalTapModifier(onTap: onSelect))
+    .accessibilityAddTraits(showsSelectionHighlight && isSelected ? [.isSelected] : [])
+    .draggable(TodoDragPayload.task(record.id).encoded)
     .contextMenu {
       Button(record.isInMyDay(on: now) ? "从「我的一天」移出" : "添加到「我的一天」",
              systemImage: "sun.max",
@@ -124,14 +159,15 @@ struct TodoRowView: View {
   }
 
   @ViewBuilder
-  private var metadataRow: some View {
+  private func metadataRow(using resolved: TodoTaskDisplayMeta) -> some View {
+    let startOfToday = Calendar.current.startOfDay(for: now)
     HStack(spacing: 8) {
       if showListName {
         Text(listTitle)
           .lineLimit(1)
       }
 
-      if let progress = record.checklistProgress {
+      if let progress = resolved.checklistProgress {
         HStack(spacing: 3) {
           Image(systemName: "checklist")
           Text("\(progress.done)/\(progress.total)")
@@ -140,8 +176,8 @@ struct TodoRowView: View {
         .foregroundStyle(progress.done == progress.total ? Color.augmaHealthy : .secondary)
       }
 
-      if let due = record.dueDate() {
-        let overdue = record.isOverdue(now: now)
+      if let due = resolved.dueDate {
+        let overdue = !record.completed && Calendar.current.startOfDay(for: due) < startOfToday
         let isToday = Calendar.current.isDate(due, inSameDayAs: now)
         HStack(spacing: 3) {
           Image(systemName: "calendar")
@@ -150,16 +186,16 @@ struct TodoRowView: View {
         .foregroundStyle(overdue ? Color.augmaCritical : (isToday && !record.completed ? Color.augmaCyan : .secondary))
       }
 
-      if record.isReminderOn {
+      if resolved.isReminderOn {
         Image(systemName: "bell.fill")
           .foregroundStyle(record.completed ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.augmaUpload))
       }
 
-      if record.hasRawRecurrence {
+      if resolved.hasRawRecurrence {
         Image(systemName: "repeat")
       }
 
-      if record.plainBody != nil {
+      if resolved.hasBody {
         Image(systemName: "note.text")
       }
 
@@ -180,5 +216,18 @@ struct TodoRowView: View {
     }
     .font(.caption)
     .foregroundStyle(.secondary)
+  }
+}
+
+private struct TodoOptionalTapModifier: ViewModifier {
+  let onTap: (() -> Void)?
+
+  @ViewBuilder
+  func body(content: Content) -> some View {
+    if let onTap {
+      content.onTapGesture(perform: onTap)
+    } else {
+      content
+    }
   }
 }

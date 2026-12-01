@@ -5,7 +5,10 @@ struct TodoInspectorView: View {
   let taskID: UUID?
   @ObservedObject var store: YunleTodoStore
   @ObservedObject var reminders: TodoReminderScheduler
+  @ObservedObject var calendar: TodoCalendarService
   let now: Date
+  var showsHeader: Bool = false
+  var onClose: (() -> Void)? = nil
   let onOpenLightbox: ([TodoAttachmentItem], Int) -> Void
   let onQuickLook: (TodoAttachmentItem) -> Void
   let onSaveAttachment: (TodoAttachmentItem) -> Void
@@ -29,6 +32,9 @@ struct TodoInspectorView: View {
   @State private var pickingCustomReminder = false
   @State private var customReminderDate: Date = .now
   @State private var pickingCustomRecurrence = false
+  @State private var addingToCalendar = false
+  @State private var detectedURLs: [URL] = []
+  @State private var linkDetectionTaskID: UUID?
 
   @FocusState private var titleFocused: Bool
   @FocusState private var noteFocused: Bool
@@ -46,13 +52,70 @@ struct TodoInspectorView: View {
     return (store.migrationFiles[task.id] ?? []).map { TodoAttachmentItem(taskID: task.id, file: $0) }
   }
 
+  private struct TodoLinkScanInput: Equatable {
+    let taskID: UUID?
+    let title: String
+    let plainNote: String
+    let htmlNote: String?
+  }
+
+  private var linkScanInput: TodoLinkScanInput {
+    guard let task else {
+      return TodoLinkScanInput(taskID: nil, title: "", plainNote: "", htmlNote: nil)
+    }
+    if task.bodyIsHTML && !editingHTMLAsPlain {
+      return TodoLinkScanInput(taskID: task.id, title: titleDraft, plainNote: "", htmlNote: task.body)
+    }
+    return TodoLinkScanInput(taskID: task.id, title: titleDraft, plainNote: noteDraft, htmlNote: nil)
+  }
+
   var body: some View {
-    Group {
-      if let task {
-        inspectorContent(for: task)
-      } else {
-        ContentUnavailableView("选择一条待办", systemImage: "checklist", description: Text("在列表中点选待办即可查看子步骤、提醒、附件与备注。"))
+    VStack(spacing: 0) {
+      if showsHeader {
+        inspectorTopHeader
+        Divider()
       }
+      Group {
+        if let task {
+          inspectorContent(for: task)
+        } else {
+          ContentUnavailableView("选择一条待办", systemImage: "checklist", description: Text("在列表中点选待办即可查看子步骤、提醒、附件与备注。"))
+        }
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(Color.primary.opacity(0.02))
+    .task(id: linkScanInput) {
+      let input = linkScanInput
+      guard let currentTaskID = input.taskID else {
+        detectedURLs = []
+        linkDetectionTaskID = nil
+        return
+      }
+      let isSameTask = (linkDetectionTaskID == currentTaskID)
+      linkDetectionTaskID = currentTaskID
+      if isSameTask {
+        try? await Task.sleep(for: .milliseconds(180))
+        guard !Task.isCancelled else { return }
+      }
+      let textInput = input.plainNote.isEmpty ? input.title : (input.title + "\n" + input.plainNote)
+      let htmlInput = input.htmlNote
+      let scanTask = Task.detached(priority: .userInitiated) {
+        try Task.checkCancellation()
+        return TodoLinkDetector.extractURLs(from: textInput, html: htmlInput)
+      }
+      let urls: [URL]
+      do {
+        urls = try await withTaskCancellationHandler {
+          try await scanTask.value
+        } onCancel: {
+          scanTask.cancel()
+        }
+      } catch {
+        return
+      }
+      guard !Task.isCancelled else { return }
+      detectedURLs = urls
     }
     .onAppear {
       let retained = store.takeRetainedUnsavedDrafts()
@@ -67,6 +130,9 @@ struct TodoInspectorView: View {
     .onChange(of: taskID) { oldID, newID in
       if let oldID, !flushDraftsSync(for: oldID), let snapshot = currentDraftSnapshot(for: oldID) {
         unsavedDrafts[oldID] = snapshot
+      }
+      if oldID != newID {
+        detectedURLs = []
       }
       syncDraftsFromTask(newID.flatMap { store.records[$0] })
     }
@@ -89,9 +155,55 @@ struct TodoInspectorView: View {
     }
   }
 
+  private var inspectorTopHeader: some View {
+    HStack(spacing: 8) {
+      Text("待办详情")
+        .font(.subheadline.weight(.semibold))
+        .lineLimit(1)
+
+      if let task {
+        if task.completed {
+          Text("已完成")
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(Color.augmaHealthy)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color.augmaHealthy.opacity(0.12), in: Capsule())
+        } else if task.isOverdue(now: now) {
+          Text("已逾期")
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(Color.augmaCritical)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color.augmaCritical.opacity(0.12), in: Capsule())
+        }
+      }
+
+      Spacer(minLength: 4)
+
+      if let onClose {
+        Button {
+          onClose()
+        } label: {
+          Image(systemName: "xmark")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .frame(width: 22, height: 22)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .help("关闭详情")
+        .accessibilityLabel("关闭详情")
+      }
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 10)
+    .frame(minHeight: 51)
+  }
+
   private func inspectorContent(for task: YunleTodoRecord) -> some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 14) {
+      VStack(alignment: .leading, spacing: 12) {
         headerCard(for: task)
         stepsCard(for: task)
         planningCard(for: task)
@@ -100,7 +212,7 @@ struct TodoInspectorView: View {
         }
         notesCard(for: task)
       }
-      .padding(14)
+      .padding(12)
     }
     .safeAreaInset(edge: .bottom, spacing: 0) {
       footerBar(for: task)
@@ -108,66 +220,141 @@ struct TodoInspectorView: View {
     .accessibilityIdentifier("todo-inspector")
   }
 
+  private func inspectorCardBackground() -> some View {
+    RoundedRectangle(cornerRadius: 10, style: .continuous)
+      .fill(Color(nsColor: .controlBackgroundColor))
+      .overlay {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+          .stroke(Color.primary.opacity(0.07), lineWidth: 1)
+      }
+  }
+
   // MARK: - Cards
 
   private func headerCard(for task: YunleTodoRecord) -> some View {
-    HStack(alignment: .top, spacing: 10) {
-      Button {
-        _ = flushDraftsSync(for: task.id)
-        store.toggleCompletion(task.id, now: now)
-      } label: {
-        Image(systemName: task.completed ? "checkmark.circle.fill" : "circle")
-          .font(.system(size: 18))
-          .foregroundStyle(task.completed ? Color.augmaCyan : .secondary)
-          .padding(.top, 2)
-      }
-      .buttonStyle(.borderless)
-      .accessibilityLabel(task.completed ? "标为未完成" : "完成待办")
-
-      TextField("待办标题", text: Binding(
-        get: { titleDraft },
-        set: { next in
-          guard next != titleDraft else { return }
-          titleDraft = next
-          titleDirty = true
-          scheduleDraftDebounce(for: task.id)
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(alignment: .top, spacing: 10) {
+        Button {
+          _ = flushDraftsSync(for: task.id)
+          store.toggleCompletion(task.id, now: .now)
+        } label: {
+          Image(systemName: task.completed ? "checkmark.circle.fill" : "circle")
+            .font(.system(size: 18))
+            .foregroundStyle(task.completed ? Color.augmaCyan : .secondary)
+            .padding(.top, 1)
         }
-      ), axis: .vertical)
-        .font(.title3.weight(.semibold))
-        .textFieldStyle(.plain)
-        .focused($titleFocused)
-        .lineLimit(1...5)
-        .onChange(of: titleFocused) { _, focused in
-          if !focused { _ = flushDraftsSync(for: task.id) }
-        }
-        .accessibilityIdentifier("todo-inspector-title")
+        .buttonStyle(.borderless)
+        .accessibilityLabel(task.completed ? "标为未完成" : "完成待办")
 
-      Button {
-        store.toggleImportance(task.id)
-      } label: {
-        Image(systemName: task.important ? "star.fill" : "star")
-          .font(.system(size: 15))
-          .foregroundStyle(task.important ? Color.augmaAccent : .secondary)
-          .padding(.top, 3)
+        TextField("待办标题", text: Binding(
+          get: { titleDraft },
+          set: { next in
+            guard next != titleDraft else { return }
+            titleDraft = next
+            titleDirty = true
+            scheduleDraftDebounce(for: task.id)
+          }
+        ), axis: .vertical)
+          .font(.system(size: 15, weight: .semibold))
+          .lineSpacing(2)
+          .textFieldStyle(.plain)
+          .focused($titleFocused)
+          .lineLimit(1...5)
+          .onChange(of: titleFocused) { _, focused in
+            if !focused { _ = flushDraftsSync(for: task.id) }
+          }
+          .accessibilityIdentifier("todo-inspector-title")
+
+        Button {
+          store.toggleImportance(task.id)
+        } label: {
+          Image(systemName: task.important ? "star.fill" : "star")
+            .font(.system(size: 15))
+            .foregroundStyle(task.important ? Color.augmaAccent : .secondary)
+            .padding(.top, 2)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(task.important ? String(appLocalized: "取消重要标记") : String(appLocalized: "标记为重要"))
       }
-      .buttonStyle(.borderless)
-      .accessibilityLabel(task.important ? String(appLocalized: "取消重要标记") : String(appLocalized: "标记为重要"))
+
+      if !detectedURLs.isEmpty {
+        Divider()
+        VStack(alignment: .leading, spacing: 6) {
+          ForEach(detectedURLs, id: \.absoluteString) { url in
+            HStack(spacing: 6) {
+              Button {
+                NSWorkspace.shared.open(url)
+              } label: {
+                HStack(spacing: 5) {
+                  Image(systemName: "link")
+                    .font(.caption)
+                  Text(linkDisplayLabel(for: url))
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                  Spacer(minLength: 4)
+                  Image(systemName: "arrow.up.right")
+                    .font(.caption2)
+                }
+                .foregroundStyle(Color.augmaCyan)
+                .contentShape(Rectangle())
+              }
+              .buttonStyle(.borderless)
+              .help(url.absoluteString)
+              .accessibilityLabel("打开链接")
+              .accessibilityValue(url.absoluteString)
+
+              Button {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(url.absoluteString, forType: .string)
+              } label: {
+                Image(systemName: "doc.on.doc")
+                  .font(.caption2)
+                  .foregroundStyle(.secondary)
+              }
+              .buttonStyle(.borderless)
+              .help("拷贝链接")
+              .accessibilityLabel("拷贝链接")
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(Color.augmaCyan.opacity(0.08), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+          }
+        }
+      }
     }
     .padding(12)
-    .background(.quaternary.opacity(0.32), in: RoundedRectangle(cornerRadius: 10))
+    .background(inspectorCardBackground())
+  }
+
+  private func linkDisplayLabel(for url: URL) -> String {
+    let raw = url.absoluteString
+    if let range = raw.range(of: "://") {
+      return String(raw[range.upperBound...])
+    }
+    return raw
   }
 
   private func stepsCard(for task: YunleTodoRecord) -> some View {
     let items = task.checklistItems
     return VStack(alignment: .leading, spacing: 8) {
-      HStack {
-        Text("子步骤").font(.subheadline.weight(.medium))
-        Spacer()
+      if !items.isEmpty {
+        HStack {
+          Text("子步骤").font(.subheadline.weight(.medium))
+          Spacer()
+          if let progress = task.checklistProgress {
+            Text("\(progress.done)/\(progress.total)")
+              .font(.caption)
+              .monospacedDigit()
+              .foregroundStyle(progress.done == progress.total ? Color.augmaHealthy : .secondary)
+          }
+        }
+
         if let progress = task.checklistProgress {
-          Text("\(progress.done)/\(progress.total)")
-            .font(.caption)
-            .monospacedDigit()
-            .foregroundStyle(progress.done == progress.total ? Color.augmaHealthy : .secondary)
+          ProgressView(value: Double(progress.done), total: Double(max(1, progress.total)))
+            .progressViewStyle(.linear)
+            .tint(progress.done == progress.total ? Color.augmaHealthy : Color.augmaCyan)
+            .controlSize(.mini)
         }
       }
 
@@ -209,7 +396,7 @@ struct TodoInspectorView: View {
               .disabled(index == 0)
             Button("下移") { store.moveChecklistItem(task.id, itemID: item.id, offset: 1) }
               .disabled(index == items.count - 1)
-            Button("升级为独立待办") { store.promoteChecklistItemToTask(task.id, itemID: item.id, now: now) }
+            Button("升级为独立待办") { store.promoteChecklistItemToTask(task.id, itemID: item.id, now: .now) }
             Divider()
             Button("移除子步骤", role: .destructive) { store.removeChecklistItem(task.id, itemID: item.id) }
           } label: {
@@ -236,100 +423,128 @@ struct TodoInspectorView: View {
             .font(.caption)
         }
       }
-      .padding(.top, 2)
+      .padding(.top, items.isEmpty ? 0 : 2)
     }
     .padding(12)
-    .background(.quaternary.opacity(0.32), in: RoundedRectangle(cornerRadius: 10))
+    .background(inspectorCardBackground())
+  }
+
+  private func propertyRow<Trailing: View>(
+    icon: String,
+    iconColor: Color,
+    label: LocalizedStringKey,
+    @ViewBuilder trailing: () -> Trailing
+  ) -> some View {
+    HStack(spacing: 8) {
+      Image(systemName: icon)
+        .font(.system(size: 13))
+        .foregroundStyle(iconColor)
+        .frame(width: 18, alignment: .center)
+      Text(label)
+        .font(.callout)
+        .foregroundStyle(.primary)
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+        .layoutPriority(1)
+      Spacer(minLength: 8)
+      trailing()
+    }
+    .padding(.vertical, 8)
   }
 
   private func planningCard(for task: YunleTodoRecord) -> some View {
     let inMyDay = task.isInMyDay(on: now)
     let due = task.dueDate()
+    let overdue = task.isOverdue(now: now)
     let reminder = task.reminderDate
     let recurrence = task.recurrenceRule
 
     return VStack(spacing: 0) {
       // My Day
-      HStack {
-        Button {
-          store.toggleMyDay(task.id, now: now)
-        } label: {
-          HStack(spacing: 10) {
-            Image(systemName: "sun.max")
+      propertyRow(
+        icon: "sun.max",
+        iconColor: inMyDay ? Color.augmaCyan : .secondary,
+        label: "我的一天"
+      ) {
+        HStack(spacing: 6) {
+          Button {
+            store.toggleMyDay(task.id, now: .now)
+          } label: {
+            Text(inMyDay ? "已加入" : "添加")
+              .font(.callout.weight(inMyDay ? .medium : .regular))
               .foregroundStyle(inMyDay ? Color.augmaCyan : .secondary)
-              .frame(width: 18)
-            Text(inMyDay ? "已添加到「我的一天」" : "添加到「我的一天」")
-              .foregroundStyle(inMyDay ? Color.augmaCyan : .primary)
-            Spacer()
-          }
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(.borderless)
-        if inMyDay {
-          Button { store.toggleMyDay(task.id, now: now) } label: {
-            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
           }
           .buttonStyle(.borderless)
-          .accessibilityLabel("从「我的一天」移出")
+
+          if inMyDay {
+            Button { store.toggleMyDay(task.id, now: .now) } label: {
+              Image(systemName: "xmark.circle.fill")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("从「我的一天」移出")
+          }
         }
       }
-      .padding(.vertical, 8)
 
       Divider()
 
       // Reminder
       VStack(alignment: .leading, spacing: 6) {
-        HStack {
-          Menu {
-            Button("稍后今天（18:00）") {
-              let clock = Date.now
-              let cal = Calendar.current
-              let target = cal.date(bySettingHour: 18, minute: 0, second: 0, of: clock, matchingPolicy: .nextTime, repeatedTimePolicy: .first) ?? clock.addingTimeInterval(3600)
-              setReminderWithPermissionCheck(taskID: task.id, date: target > clock ? target : clock.addingTimeInterval(3600))
-            }
-            Button("明天 09:00") {
-              let clock = Date.now
-              let cal = Calendar.current
-              let tomorrow = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: clock)) ?? clock.addingTimeInterval(86400)
-              let target = cal.date(bySettingHour: 9, minute: 0, second: 0, of: tomorrow, matchingPolicy: .nextTime, repeatedTimePolicy: .first) ?? tomorrow
-              setReminderWithPermissionCheck(taskID: task.id, date: target)
-            }
-            Button("下周一 09:00") {
-              let nextMonday = nextMondayMorning(from: .now)
-              setReminderWithPermissionCheck(taskID: task.id, date: nextMonday)
-            }
-            Divider()
-            Button("自选日期和时间…") {
-              customReminderDate = reminder ?? Date.now.addingTimeInterval(3600)
-              pickingCustomReminder = true
-            }
-            if task.isReminderOn {
-              Divider()
-              Button("清除提醒") { store.setReminder(task.id, date: nil) }
-            }
-          } label: {
-            HStack(spacing: 10) {
-              Image(systemName: task.isReminderOn ? "bell.fill" : "bell")
-                .foregroundStyle(task.isReminderOn ? Color.augmaUpload : .secondary)
-                .frame(width: 18)
-              if let reminder {
-                Text(TodoDateCoding.formatDateTime(reminder, now: now))
-                  .foregroundStyle(Color.augmaUpload)
-              } else {
-                Text("提醒我")
-                  .foregroundStyle(.primary)
+        propertyRow(
+          icon: task.isReminderOn ? "bell.fill" : "bell",
+          iconColor: task.isReminderOn ? Color.augmaUpload : .secondary,
+          label: "提醒"
+        ) {
+          HStack(spacing: 6) {
+            Menu {
+              Button("稍后今天（18:00）") {
+                let clock = Date.now
+                let cal = Calendar.current
+                let target = cal.date(bySettingHour: 18, minute: 0, second: 0, of: clock, matchingPolicy: .nextTime, repeatedTimePolicy: .first) ?? clock.addingTimeInterval(3600)
+                setReminderWithPermissionCheck(taskID: task.id, date: target > clock ? target : clock.addingTimeInterval(3600))
               }
-              Spacer()
+              Button("明天 09:00") {
+                let clock = Date.now
+                let cal = Calendar.current
+                let tomorrow = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: clock)) ?? clock.addingTimeInterval(86400)
+                let target = cal.date(bySettingHour: 9, minute: 0, second: 0, of: tomorrow, matchingPolicy: .nextTime, repeatedTimePolicy: .first) ?? tomorrow
+                setReminderWithPermissionCheck(taskID: task.id, date: target)
+              }
+              Button("下周一 09:00") {
+                let nextMonday = nextMondayMorning(from: .now)
+                setReminderWithPermissionCheck(taskID: task.id, date: nextMonday)
+              }
+              Divider()
+              Button("自选日期和时间…") {
+                customReminderDate = reminder ?? Date.now.addingTimeInterval(3600)
+                pickingCustomReminder = true
+              }
+              if task.isReminderOn {
+                Divider()
+                Button("清除提醒") { store.setReminder(task.id, date: nil) }
+              }
+            } label: {
+              Text(reminder.map { TodoDateCoding.formatDateTime($0, now: now) } ?? String(appLocalized: "未设置"))
+                .font(.callout.weight(task.isReminderOn ? .medium : .regular))
+                .foregroundStyle(task.isReminderOn ? Color.augmaUpload : .secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
             }
-          }
-          .menuStyle(.borderlessButton)
+            .menuStyle(.borderlessButton)
+            .fixedSize(horizontal: false, vertical: true)
+            .layoutPriority(-1)
 
-          if task.isReminderOn {
-            Button { store.setReminder(task.id, date: nil) } label: {
-              Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+            if task.isReminderOn {
+              Button { store.setReminder(task.id, date: nil) } label: {
+                Image(systemName: "xmark.circle.fill")
+                  .font(.caption)
+                  .foregroundStyle(.secondary)
+              }
+              .buttonStyle(.borderless)
+              .accessibilityLabel("清除提醒")
             }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("清除提醒")
           }
         }
 
@@ -344,13 +559,17 @@ struct TodoInspectorView: View {
             .buttonStyle(.link)
             .font(.caption)
           }
-          .padding(.leading, 28)
+          .padding(.leading, 26)
+          .padding(.bottom, 4)
         }
         if let msg = reminders.permissionMessage {
-          Text(msg).font(.caption).foregroundStyle(.secondary).padding(.leading, 28)
+          Text(msg)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.leading, 26)
+            .padding(.bottom, 4)
         }
       }
-      .padding(.vertical, 8)
       .popover(isPresented: $pickingCustomReminder) {
         VStack(alignment: .leading, spacing: 12) {
           Text("设置提醒时间").font(.headline)
@@ -374,46 +593,65 @@ struct TodoInspectorView: View {
       Divider()
 
       // Due Date
-      HStack {
-        Menu {
-          Button("今天") { store.setDueDate(task.id, date: .now) }
-          Button("明天") { store.setDueDate(task.id, date: Calendar.current.date(byAdding: .day, value: 1, to: .now)) }
-          Button("下周一") { store.setDueDate(task.id, date: nextMondayMorning(from: .now)) }
-          Divider()
-          Button("自选日期…") {
-            customDueDate = due ?? .now
-            pickingCustomDue = true
-          }
-          if due != nil {
-            Divider()
-            Button("移除截止时间") { store.setDueDate(task.id, date: nil) }
-          }
-        } label: {
-          HStack(spacing: 10) {
-            Image(systemName: "calendar")
-              .foregroundStyle(due != nil ? (task.isOverdue(now: now) ? Color.augmaCritical : Color.augmaUpload) : .secondary)
-              .frame(width: 18)
-            if let due {
-              Text(TodoDateCoding.formatDueDate(due, now: now))
-                .foregroundStyle(task.isOverdue(now: now) ? Color.augmaCritical : Color.augmaUpload)
-            } else {
-              Text("添加截止日期")
-                .foregroundStyle(.primary)
+      VStack(alignment: .leading, spacing: 4) {
+        propertyRow(
+          icon: "calendar",
+          iconColor: due != nil ? (overdue ? Color.augmaCritical : Color.augmaUpload) : .secondary,
+          label: "截止日期"
+        ) {
+          HStack(spacing: 6) {
+            Menu {
+              Button("今天") { store.setDueDate(task.id, date: .now) }
+              Button("明天") { store.setDueDate(task.id, date: Calendar.current.date(byAdding: .day, value: 1, to: .now)) }
+              Button("下周一") { store.setDueDate(task.id, date: nextMondayMorning(from: .now)) }
+              Divider()
+              Button("自选日期…") {
+                customDueDate = due ?? .now
+                pickingCustomDue = true
+              }
+              if due != nil {
+                Divider()
+                Button("移除截止时间") { store.setDueDate(task.id, date: nil) }
+              }
+            } label: {
+              Text(due.map { TodoDateCoding.formatDueDate($0, now: now) } ?? String(appLocalized: "未设置"))
+                .font(.callout.weight(due != nil ? .medium : .regular))
+                .foregroundStyle(due != nil ? (overdue ? Color.augmaCritical : Color.augmaUpload) : .secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
             }
-            Spacer()
+            .menuStyle(.borderlessButton)
+            .fixedSize(horizontal: false, vertical: true)
+            .layoutPriority(-1)
+
+            if due != nil {
+              Button { store.setDueDate(task.id, date: nil) } label: {
+                Image(systemName: "xmark.circle.fill")
+                  .font(.caption)
+                  .foregroundStyle(.secondary)
+              }
+              .buttonStyle(.borderless)
+              .accessibilityLabel("移除截止时间")
+            }
           }
         }
-        .menuStyle(.borderlessButton)
 
-        if due != nil {
-          Button { store.setDueDate(task.id, date: nil) } label: {
-            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+        if overdue {
+          HStack(spacing: 6) {
+            Text("已逾期")
+              .font(.caption)
+              .foregroundStyle(Color.augmaCritical)
+            Spacer()
+            Button("改到今天") {
+              store.setDueDate(task.id, date: .now)
+            }
+            .buttonStyle(.link)
+            .font(.caption)
           }
-          .buttonStyle(.borderless)
-          .accessibilityLabel("移除截止时间")
+          .padding(.leading, 26)
+          .padding(.bottom, 6)
         }
       }
-      .padding(.vertical, 8)
       .popover(isPresented: $pickingCustomDue) {
         VStack(alignment: .leading, spacing: 12) {
           Text("选择截止日期").font(.headline)
@@ -436,83 +674,121 @@ struct TodoInspectorView: View {
 
       Divider()
 
+      // Add to Apple Calendar (on-demand)
+      propertyRow(
+        icon: "calendar.badge.plus",
+        iconColor: .secondary,
+        label: "系统日历"
+      ) {
+        Button {
+          addingToCalendar = true
+        } label: {
+          Text("添加到日历…")
+            .font(.callout)
+            .foregroundStyle(Color.augmaCyan)
+        }
+        .buttonStyle(.borderless)
+      }
+      .popover(isPresented: $addingToCalendar) {
+        TodoAddToCalendarPopover(
+          initialTitle: titleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? task.title : titleDraft,
+          initialNotes: (task.bodyIsHTML && !editingHTMLAsPlain) ? task.plainBody : (noteDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : noteDraft),
+          initialDate: due ?? .now,
+          calendar: calendar,
+          onDismiss: { addingToCalendar = false }
+        )
+      }
+
+      Divider()
+
       // Recurrence
       VStack(alignment: .leading, spacing: 4) {
-        HStack {
-          Menu {
-            Button("每天") {
-              let start = TodoDateCoding.localDayString(for: due ?? now)
-              store.setRecurrence(task.id, rule: TodoRecurrenceRule(
-                pattern: TodoRecurrencePattern(type: .daily, interval: 1),
-                range: TodoRecurrenceRange(type: .noEnd, startDate: start, recurrenceTimeZone: TimeZone.current.identifier)
-              ), defaultDueDate: now)
-            }
-            Button("工作日") {
-              let start = TodoDateCoding.localDayString(for: due ?? now)
-              store.setRecurrence(task.id, rule: TodoRecurrenceRule(
-                pattern: TodoRecurrencePattern(type: .weekly, interval: 1, daysOfWeek: [.monday, .tuesday, .wednesday, .thursday, .friday], firstDayOfWeek: .monday),
-                range: TodoRecurrenceRange(type: .noEnd, startDate: start, recurrenceTimeZone: TimeZone.current.identifier)
-              ), defaultDueDate: now)
-            }
-            Button("每周") {
-              let base = due ?? now
-              let weekday = TodoWeekday(calendarWeekday: Calendar.current.component(.weekday, from: base)) ?? .monday
-              let start = TodoDateCoding.localDayString(for: base)
-              store.setRecurrence(task.id, rule: TodoRecurrenceRule(
-                pattern: TodoRecurrencePattern(type: .weekly, interval: 1, daysOfWeek: [weekday], firstDayOfWeek: .monday),
-                range: TodoRecurrenceRange(type: .noEnd, startDate: start, recurrenceTimeZone: TimeZone.current.identifier)
-              ), defaultDueDate: now)
-            }
-            Button("每月") {
-              let base = due ?? now
-              let day = Calendar.current.component(.day, from: base)
-              let start = TodoDateCoding.localDayString(for: base)
-              store.setRecurrence(task.id, rule: TodoRecurrenceRule(
-                pattern: TodoRecurrencePattern(type: .absoluteMonthly, interval: 1, dayOfMonth: day),
-                range: TodoRecurrenceRange(type: .noEnd, startDate: start, recurrenceTimeZone: TimeZone.current.identifier)
-              ), defaultDueDate: now)
-            }
-            Button("每年") {
-              let base = due ?? now
-              let comps = Calendar.current.dateComponents([.month, .day], from: base)
-              let start = TodoDateCoding.localDayString(for: base)
-              store.setRecurrence(task.id, rule: TodoRecurrenceRule(
-                pattern: TodoRecurrencePattern(type: .absoluteYearly, interval: 1, dayOfMonth: comps.day, month: comps.month),
-                range: TodoRecurrenceRange(type: .noEnd, startDate: start, recurrenceTimeZone: TimeZone.current.identifier)
-              ), defaultDueDate: now)
-            }
-            Divider()
-            Button("自定义重复…") { pickingCustomRecurrence = true }
-            if task.hasRawRecurrence {
-              Divider()
-              Button("清除重复") { store.setRecurrence(task.id, rule: nil) }
-            }
-          } label: {
-            HStack(spacing: 10) {
-              Image(systemName: "repeat")
-                .foregroundStyle(task.hasRawRecurrence ? Color.augmaUpload : .secondary)
-                .frame(width: 18)
-              if let recurrence {
-                Text(recurrence.summaryText)
-                  .foregroundStyle(recurrence.isSupported ? Color.augmaUpload : Color.augmaAccent)
-              } else if task.hasRawRecurrence {
-                Text("自定义重复（保留原配置）")
-                  .foregroundStyle(Color.augmaAccent)
-              } else {
-                Text("重复")
-                  .foregroundStyle(.primary)
+        propertyRow(
+          icon: "repeat",
+          iconColor: task.hasRawRecurrence ? Color.augmaUpload : .secondary,
+          label: "重复"
+        ) {
+          HStack(spacing: 6) {
+            Menu {
+              Button("每天") {
+                let base = due ?? .now
+                let start = TodoDateCoding.localDayString(for: base)
+                store.setRecurrence(task.id, rule: TodoRecurrenceRule(
+                  pattern: TodoRecurrencePattern(type: .daily, interval: 1),
+                  range: TodoRecurrenceRange(type: .noEnd, startDate: start, recurrenceTimeZone: TimeZone.current.identifier)
+                ), defaultDueDate: .now)
               }
-              Spacer()
+              Button("工作日") {
+                let base = due ?? .now
+                let start = TodoDateCoding.localDayString(for: base)
+                store.setRecurrence(task.id, rule: TodoRecurrenceRule(
+                  pattern: TodoRecurrencePattern(type: .weekly, interval: 1, daysOfWeek: [.monday, .tuesday, .wednesday, .thursday, .friday], firstDayOfWeek: .monday),
+                  range: TodoRecurrenceRange(type: .noEnd, startDate: start, recurrenceTimeZone: TimeZone.current.identifier)
+                ), defaultDueDate: .now)
+              }
+              Button("每周") {
+                let base = due ?? .now
+                let weekday = TodoWeekday(calendarWeekday: Calendar.current.component(.weekday, from: base)) ?? .monday
+                let start = TodoDateCoding.localDayString(for: base)
+                store.setRecurrence(task.id, rule: TodoRecurrenceRule(
+                  pattern: TodoRecurrencePattern(type: .weekly, interval: 1, daysOfWeek: [weekday], firstDayOfWeek: .monday),
+                  range: TodoRecurrenceRange(type: .noEnd, startDate: start, recurrenceTimeZone: TimeZone.current.identifier)
+                ), defaultDueDate: .now)
+              }
+              Button("每月") {
+                let base = due ?? .now
+                let day = Calendar.current.component(.day, from: base)
+                let start = TodoDateCoding.localDayString(for: base)
+                store.setRecurrence(task.id, rule: TodoRecurrenceRule(
+                  pattern: TodoRecurrencePattern(type: .absoluteMonthly, interval: 1, dayOfMonth: day),
+                  range: TodoRecurrenceRange(type: .noEnd, startDate: start, recurrenceTimeZone: TimeZone.current.identifier)
+                ), defaultDueDate: .now)
+              }
+              Button("每年") {
+                let base = due ?? .now
+                let comps = Calendar.current.dateComponents([.month, .day], from: base)
+                let start = TodoDateCoding.localDayString(for: base)
+                store.setRecurrence(task.id, rule: TodoRecurrenceRule(
+                  pattern: TodoRecurrencePattern(type: .absoluteYearly, interval: 1, dayOfMonth: comps.day, month: comps.month),
+                  range: TodoRecurrenceRange(type: .noEnd, startDate: start, recurrenceTimeZone: TimeZone.current.identifier)
+                ), defaultDueDate: .now)
+              }
+              Divider()
+              Button("自定义重复…") { pickingCustomRecurrence = true }
+              if task.hasRawRecurrence {
+                Divider()
+                Button("清除重复") { store.setRecurrence(task.id, rule: nil) }
+              }
+            } label: {
+              Group {
+                if let recurrence {
+                  Text(recurrence.summaryText)
+                    .foregroundStyle(recurrence.isSupported ? Color.augmaUpload : Color.augmaAccent)
+                } else if task.hasRawRecurrence {
+                  Text("自定义重复（保留原配置）")
+                    .foregroundStyle(Color.augmaAccent)
+                } else {
+                  Text("未设置")
+                    .foregroundStyle(.secondary)
+                }
+              }
+              .font(.callout.weight(task.hasRawRecurrence ? .medium : .regular))
+              .lineLimit(1)
+              .truncationMode(.tail)
             }
-          }
-          .menuStyle(.borderlessButton)
+            .menuStyle(.borderlessButton)
+            .fixedSize(horizontal: false, vertical: true)
+            .layoutPriority(-1)
 
-          if task.hasRawRecurrence {
-            Button { store.setRecurrence(task.id, rule: nil) } label: {
-              Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+            if task.hasRawRecurrence {
+              Button { store.setRecurrence(task.id, rule: nil) } label: {
+                Image(systemName: "xmark.circle.fill")
+                  .font(.caption)
+                  .foregroundStyle(.secondary)
+              }
+              .buttonStyle(.borderless)
+              .accessibilityLabel("清除重复")
             }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("清除重复")
           }
         }
 
@@ -520,17 +796,17 @@ struct TodoInspectorView: View {
           Text("保留原有高级重复规则，完成时暂不自动生成下一次。")
             .font(.caption)
             .foregroundStyle(.secondary)
-            .padding(.leading, 28)
+            .padding(.leading, 26)
+            .padding(.bottom, 6)
         }
       }
-      .padding(.vertical, 8)
       .popover(isPresented: $pickingCustomRecurrence) {
         TodoCustomRecurrenceEditor(
           initialRule: recurrence,
           anchorDate: due ?? now,
           onCancel: { pickingCustomRecurrence = false },
           onSave: { newRule in
-            store.setRecurrence(task.id, rule: newRule, defaultDueDate: now)
+            store.setRecurrence(task.id, rule: newRule, defaultDueDate: .now)
             pickingCustomRecurrence = false
           }
         )
@@ -539,31 +815,52 @@ struct TodoInspectorView: View {
       Divider()
 
       // List assignment
-      HStack {
-        Image(systemName: "folder")
-          .foregroundStyle(.secondary)
-          .frame(width: 18)
-        Picker("所属清单", selection: Binding(
-          get: { task.listID?.uuidString.lowercased() ?? "" },
-          set: { raw in
-            store.moveTask(task.id, toList: UUID(uuidString: raw))
-          }
-        )) {
-          Text("收件箱").tag("")
-          if let currentID = task.listID, !store.lists.contains(where: { $0.id == currentID }) {
-            Text("原清单不可用").tag(currentID.uuidString.lowercased())
-          }
-          ForEach(store.lists) { list in
-            Text(list.title).tag(list.id.uuidString.lowercased())
-          }
-        }
-        .labelsHidden()
+      let assignedList = task.listID.flatMap { id -> YunleTodoRecord? in
+        guard let record = store.records[id], record.kind == .list, record.deletedAt == nil else { return nil }
+        return record
       }
-      .padding(.vertical, 8)
+      propertyRow(
+        icon: assignedList?.listIconPreset.symbolName ?? "folder",
+        iconColor: assignedList?.listColorPreset.color ?? .secondary,
+        label: "清单"
+      ) {
+        Menu {
+          Button {
+            store.moveTask(task.id, toList: nil)
+          } label: {
+            if task.listID == nil {
+              Label("收件箱", systemImage: "checkmark")
+            } else {
+              Text("收件箱")
+            }
+          }
+          if !store.lists.isEmpty { Divider() }
+          ForEach(store.lists) { list in
+            Button {
+              store.moveTask(task.id, toList: list.id)
+            } label: {
+              if task.listID == list.id {
+                Label(list.title, systemImage: "checkmark")
+              } else {
+                Text(list.title)
+              }
+            }
+          }
+        } label: {
+          Text(store.listTitle(for: task.listID))
+            .font(.callout)
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize(horizontal: false, vertical: true)
+        .layoutPriority(-1)
+      }
     }
     .padding(.horizontal, 12)
     .padding(.vertical, 4)
-    .background(.quaternary.opacity(0.32), in: RoundedRectangle(cornerRadius: 10))
+    .background(inspectorCardBackground())
   }
 
   private func attachmentsCard(for task: YunleTodoRecord) -> some View {
@@ -626,7 +923,7 @@ struct TodoInspectorView: View {
       }
     }
     .padding(12)
-    .background(.quaternary.opacity(0.32), in: RoundedRectangle(cornerRadius: 10))
+    .background(inspectorCardBackground())
   }
 
   private func notesCard(for task: YunleTodoRecord) -> some View {
@@ -656,7 +953,7 @@ struct TodoInspectorView: View {
           }
         ), axis: .vertical)
           .textFieldStyle(.plain)
-          .lineLimit(3...12)
+          .lineLimit(2...10)
           .focused($noteFocused)
           .onChange(of: noteFocused) { _, focused in
             if !focused { _ = flushDraftsSync(for: task.id) }
@@ -665,23 +962,40 @@ struct TodoInspectorView: View {
       }
     }
     .padding(12)
-    .background(.quaternary.opacity(0.32), in: RoundedRectangle(cornerRadius: 10))
+    .background(inspectorCardBackground())
   }
 
   private func footerBar(for task: YunleTodoRecord) -> some View {
     VStack(spacing: 0) {
       Divider()
-      HStack {
+      HStack(spacing: 10) {
         if let created = task.createdDate {
           Text(String(format: String(appLocalized: "创建于 %@"), TodoDateCoding.formatCreatedDate(created)))
             .font(.caption)
             .foregroundStyle(.secondary)
+            .lineLimit(1)
         } else {
-          Text("已同步待办")
-            .font(.caption)
-            .foregroundStyle(.secondary)
+          HStack(spacing: 4) {
+            Image(systemName: "folder")
+              .font(.caption2)
+            Text(store.listTitle(for: task.listID))
+              .lineLimit(1)
+          }
+          .font(.caption)
+          .foregroundStyle(.secondary)
         }
         Spacer()
+        Button {
+          NSPasteboard.general.clearContents()
+          NSPasteboard.general.setString(titleDraft.isEmpty ? task.title : titleDraft, forType: .string)
+        } label: {
+          Image(systemName: "doc.on.doc")
+            .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.borderless)
+        .help("拷贝标题")
+        .accessibilityLabel("拷贝标题")
+
         Button(role: .destructive) {
           onConfirmDelete(task)
         } label: {
@@ -1034,5 +1348,139 @@ private struct TodoCustomRecurrenceEditor: View {
     }
     .padding(14)
     .frame(width: 340)
+  }
+}
+
+private struct TodoAddToCalendarPopover: View {
+  @ObservedObject var calendar: TodoCalendarService
+  let initialNotes: String?
+  let onDismiss: () -> Void
+
+  @State private var title: String
+  @State private var isAllDay = false
+  @State private var startDate: Date
+  @State private var durationMinutes = 60
+  @State private var selectedCalendarID = ""
+  @State private var saving = false
+  @State private var errorMessage: String?
+  @State private var didSave = false
+  @State private var isDismissed = false
+
+  init(initialTitle: String,
+       initialNotes: String?,
+       initialDate: Date,
+       calendar: TodoCalendarService,
+       onDismiss: @escaping () -> Void) {
+    self.calendar = calendar
+    self.initialNotes = initialNotes
+    self.onDismiss = onDismiss
+    _title = State(initialValue: initialTitle)
+
+    let cal = Calendar.current
+    let now = Date.now
+    let defaultTime: Date
+    if cal.isDate(initialDate, inSameDayAs: now) {
+      let nextHour = cal.date(byAdding: .hour, value: 1, to: now) ?? now
+      let comps = cal.dateComponents([.year, .month, .day, .hour], from: nextHour)
+      defaultTime = cal.date(from: comps) ?? nextHour
+    } else {
+      defaultTime = cal.date(bySettingHour: 9, minute: 0, second: 0, of: initialDate, matchingPolicy: .nextTime, repeatedTimePolicy: .first) ?? initialDate
+    }
+    _startDate = State(initialValue: defaultTime)
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text("添加到系统日历").font(.headline)
+
+      TextField("日程标题", text: $title)
+        .textFieldStyle(.roundedBorder)
+
+      Toggle("全天日程", isOn: $isAllDay)
+
+      DatePicker(
+        "开始时间",
+        selection: $startDate,
+        displayedComponents: isAllDay ? [.date] : [.date, .hourAndMinute]
+      )
+
+      if !isAllDay {
+        Picker("时长", selection: $durationMinutes) {
+          Text("30 分钟").tag(30)
+          Text("1 小时").tag(60)
+          Text("2 小时").tag(120)
+        }
+      }
+
+      if calendar.accessState == .fullAccess && !calendar.writableCalendars.isEmpty {
+        Picker("目标日历", selection: $selectedCalendarID) {
+          Text("默认日历").tag("")
+          ForEach(calendar.writableCalendars) { cal in
+            Text(cal.title).tag(cal.id)
+          }
+        }
+      } else {
+        Text("将保存到 macOS 默认日历，不额外添加重复提醒。")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+
+      if let errorMessage {
+        Text(errorMessage)
+          .font(.caption)
+          .foregroundStyle(Color.augmaCritical)
+      } else if didSave {
+        Label("已添加到日历", systemImage: "checkmark.circle.fill")
+          .font(.caption)
+          .foregroundStyle(Color.augmaHealthy)
+      }
+
+      HStack {
+        Button("取消", action: onDismiss)
+        Spacer()
+        Button(saving ? "添加中…" : "添加") {
+          submit()
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(saving || didSave || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+      }
+    }
+    .padding(14)
+    .frame(width: 310)
+    .task {
+      await calendar.refreshAvailableCalendars()
+    }
+    .onDisappear {
+      isDismissed = true
+    }
+  }
+
+  private func submit() {
+    let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanTitle.isEmpty, !saving, !didSave else { return }
+    saving = true
+    errorMessage = nil
+    let request = TodoCalendarCreateRequest(
+      title: cleanTitle,
+      notes: initialNotes,
+      startDate: startDate,
+      endDate: startDate.addingTimeInterval(TimeInterval(durationMinutes * 60)),
+      isAllDay: isAllDay,
+      calendarID: selectedCalendarID.isEmpty ? nil : selectedCalendarID
+    )
+    Task {
+      let result = await calendar.createEvent(request)
+      switch result {
+      case .success:
+        didSave = true
+        saving = false
+        try? await Task.sleep(for: .milliseconds(450))
+        guard !isDismissed else { return }
+        onDismiss()
+      case .failure(let error):
+        saving = false
+        errorMessage = error.localizedDescription
+      }
+    }
   }
 }

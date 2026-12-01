@@ -33,6 +33,7 @@ struct YunleTodoView: View {
 
   @FocusState private var quickAddFocused: Bool
   @Environment(\.scenePhase) private var scenePhase
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   init(store: YunleTodoStore,
        presentation: Presentation = .standaloneWindow,
@@ -188,9 +189,13 @@ struct YunleTodoView: View {
     }
   }
 
+  private var referenceDate: Date {
+    store.currentDayStart
+  }
+
   @ViewBuilder
   private var workspace: some View {
-    let now = Date.now
+    let now = referenceDate
     if presentation == .standaloneWindow {
       standaloneWorkspace(now: now)
     } else {
@@ -255,7 +260,7 @@ struct YunleTodoView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             Divider()
-            todoInspector(now: now)
+            todoInspector(now: now, showsEmbeddedHeader: false)
           }
           .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -274,12 +279,18 @@ struct YunleTodoView: View {
 
           if inspectorPresented {
             Divider()
-            todoInspector(now: now)
+            todoInspector(now: now, showsEmbeddedHeader: true)
               .frame(width: inspectorWidth)
           }
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .background(Color(nsColor: .textBackgroundColor))
+      .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+      .overlay {
+        RoundedRectangle(cornerRadius: 14, style: .continuous)
+          .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+      }
       .quickLookPreview($quickLookURL, in: quickLookURLs)
       .onAppear { embeddedContainerWidth = totalWidth }
       .onChange(of: totalWidth) { _, newWidth in embeddedContainerWidth = newWidth }
@@ -289,11 +300,13 @@ struct YunleTodoView: View {
   private func embeddedHeader(now: Date, totalWidth: CGFloat) -> some View {
     HStack(spacing: 10) {
       Button {
-        if totalWidth < 720 && inspectorPresented {
-          inspectorPresented = false
-          embeddedSidebarVisible = true
-        } else {
-          embeddedSidebarVisible.toggle()
+        withAnimation(reduceMotion ? nil : .augma(duration: AugmaMotion.duration)) {
+          if totalWidth < 720 && inspectorPresented {
+            inspectorPresented = false
+            embeddedSidebarVisible = true
+          } else {
+            embeddedSidebarVisible.toggle()
+          }
         }
       } label: {
         Label("清单栏", systemImage: "sidebar.leading")
@@ -343,6 +356,7 @@ struct YunleTodoView: View {
       store: store,
       scope: $scope,
       now: now,
+      isEmbedded: presentation == .embeddedMain,
       onNewList: { groupID in listSheet = .newList(groupID: groupID) },
       onRenameList: { list in listSheet = .renameList(list) },
       onDeleteList: { list in deletingRecord = list },
@@ -354,23 +368,40 @@ struct YunleTodoView: View {
   private func todoList(now: Date) -> some View {
     TodoListView(
       store: store,
+      calendar: store.calendar,
       scope: $scope,
       selectedTaskID: $selectedTaskID,
       search: $search,
       plannedFilter: $plannedFilter,
       now: now,
+      isEmbedded: presentation == .embeddedMain,
       quickAddFocused: $quickAddFocused,
+      onActivateTask: { id in
+        selectedTaskID = id
+        if !inspectorPresented {
+          withAnimation(reduceMotion ? nil : .augma(duration: AugmaMotion.duration)) {
+            inspectorPresented = true
+          }
+        }
+      },
       onReselectBackup: { choosingBackup = true },
       onDeleteTask: { deletingRecord = $0 }
     )
   }
 
-  private func todoInspector(now: Date) -> some View {
+  private func todoInspector(now: Date, showsEmbeddedHeader: Bool = false) -> some View {
     TodoInspectorView(
       taskID: selectedTaskID,
       store: store,
       reminders: store.reminders,
+      calendar: store.calendar,
       now: now,
+      showsHeader: showsEmbeddedHeader,
+      onClose: showsEmbeddedHeader ? {
+        withAnimation(reduceMotion ? nil : .augma(duration: AugmaMotion.duration)) {
+          inspectorPresented = false
+        }
+      } : nil,
       onOpenLightbox: { items, index in
         lightbox = TodoLightboxPresentation(items: items, index: index)
       },
@@ -397,44 +428,14 @@ struct YunleTodoView: View {
   }
 
   private var sortAndViewMenu: some View {
-    Menu {
-      Section("排序方式") {
-        ForEach(TodoSortField.allCases, id: \.self) { field in
-          let current = store.sortPreference(for: scope)
-          Button {
-            if current.field == field {
-              store.setSortPreference(TodoSortPreference(field: field, order: current.order.toggled), for: scope)
-            } else {
-              store.setSortPreference(TodoSortPreference(field: field, order: field.defaultOrder), for: scope)
-            }
-          } label: {
-            HStack {
-              Text(field.title)
-              if current.field == field {
-                Image(systemName: current.order == .ascending ? "chevron.up" : "chevron.down")
-              }
-            }
-          }
-        }
-      }
-
-      Divider()
-
-      let showCompleted = store.showCompleted(for: scope)
-      Button(showCompleted ? "隐藏已完成待办" : "显示已完成待办", systemImage: showCompleted ? "eye.slash" : "eye") {
-        store.setShowCompleted(!showCompleted, for: scope)
-      }
-
-      if case .list(let id) = scope, let list = store.records[id] {
-        Divider()
-        Button("重命名清单…") { listSheet = .renameList(list) }
-        Button("删除清单", role: .destructive) { deletingRecord = list }
-      }
-    } label: {
-      Label("排序与视图", systemImage: "arrow.up.arrow.down")
-    }
-    .help("排序与视图选项")
-    .accessibilityIdentifier("todo-view-options")
+    TodoSortAndViewMenu(
+      store: store,
+      calendar: store.calendar,
+      scope: scope,
+      referenceDate: referenceDate,
+      onEditList: { listSheet = .renameList($0) },
+      onDeleteList: { deletingRecord = $0 }
+    )
   }
 
   @ViewBuilder
@@ -478,7 +479,9 @@ struct YunleTodoView: View {
   @ViewBuilder
   private var inspectorToggleButton: some View {
     let base = Button {
-      inspectorPresented.toggle()
+      withAnimation(reduceMotion ? nil : .augma(duration: AugmaMotion.duration)) {
+        inspectorPresented.toggle()
+      }
     } label: {
       Label("检查器", systemImage: "sidebar.trailing")
     }
@@ -598,29 +601,133 @@ private enum TodoListSheetTarget: Identifiable {
   }
 }
 
+private struct TodoSortAndViewMenu: View {
+  @ObservedObject var store: YunleTodoStore
+  @ObservedObject var calendar: TodoCalendarService
+  let scope: TodoScope
+  let referenceDate: Date
+  let onEditList: (YunleTodoRecord) -> Void
+  let onDeleteList: (YunleTodoRecord) -> Void
+
+  var body: some View {
+    Menu {
+      Section("排序方式") {
+        ForEach(TodoSortField.allCases, id: \.self) { field in
+          let current = store.sortPreference(for: scope)
+          Button {
+            if field == .manualDefault {
+              store.setSortPreference(.default, for: scope)
+            } else if current.field == field {
+              store.setSortPreference(TodoSortPreference(field: field, order: current.order.toggled), for: scope)
+            } else {
+              store.setSortPreference(TodoSortPreference(field: field, order: field.defaultOrder), for: scope)
+            }
+          } label: {
+            HStack {
+              Text(field.title)
+              if current.field == field {
+                Image(systemName: field == .manualDefault ? "checkmark" : (current.order == .ascending ? "chevron.up" : "chevron.down"))
+              }
+            }
+          }
+        }
+      }
+
+      Divider()
+
+      let showCompleted = store.showCompleted(for: scope)
+      Button(showCompleted ? "隐藏已完成待办" : "显示已完成待办", systemImage: showCompleted ? "eye.slash" : "eye") {
+        store.setShowCompleted(!showCompleted, for: scope)
+      }
+
+      Divider()
+
+      Section("日历日程") {
+        Button(
+          calendar.isAgendaEnabled ? "隐藏日历日程" : "显示日历日程",
+          systemImage: calendar.isAgendaEnabled ? "calendar.badge.minus" : "calendar.badge.plus"
+        ) {
+          if calendar.isAgendaEnabled {
+            calendar.disableAgenda()
+          } else {
+            Task { await calendar.enableAgenda(referenceDate: referenceDate) }
+          }
+        }
+
+        if calendar.isAgendaEnabled && calendar.accessState == .fullAccess && !calendar.calendars.isEmpty {
+          Menu("筛选日历") {
+            ForEach(calendar.calendars) { cal in
+              Button {
+                calendar.toggleCalendarIncluded(cal.id, referenceDate: referenceDate)
+              } label: {
+                if calendar.isCalendarIncluded(cal.id) {
+                  Label(cal.title, systemImage: "checkmark")
+                } else {
+                  Text(cal.title)
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if case .list(let id) = scope, let list = store.records[id] {
+        Divider()
+        Button("编辑清单…") { onEditList(list) }
+        Button("删除清单", role: .destructive) { onDeleteList(list) }
+      }
+    } label: {
+      Label("排序与视图", systemImage: "arrow.up.arrow.down")
+    }
+    .help("排序与视图选项")
+    .accessibilityIdentifier("todo-view-options")
+  }
+}
+
 private struct TodoNamePromptSheet: View {
   let target: TodoListSheetTarget
   @ObservedObject var store: YunleTodoStore
   @Environment(\.dismiss) private var dismiss
+  private let initialTitle: String
   @State private var name: String
+  @State private var selectedColor: TodoListColorPreset
+  @State private var selectedIcon: TodoListIconPreset
+  @State private var colorEdited = false
+  @State private var iconEdited = false
 
   init(target: TodoListSheetTarget, store: YunleTodoStore) {
     self.target = target
     self.store = store
     switch target {
     case .newList, .newGroup:
+      self.initialTitle = ""
       _name = State(initialValue: "")
+      _selectedColor = State(initialValue: .orange)
+      _selectedIcon = State(initialValue: .list)
     case .renameList(let list):
+      self.initialTitle = list.title.trimmingCharacters(in: .whitespacesAndNewlines)
       _name = State(initialValue: list.title)
+      _selectedColor = State(initialValue: list.listColorPreset)
+      _selectedIcon = State(initialValue: list.listIconPreset)
     case .renameGroup(let group):
+      self.initialTitle = group.name.trimmingCharacters(in: .whitespacesAndNewlines)
       _name = State(initialValue: group.name)
+      _selectedColor = State(initialValue: .orange)
+      _selectedIcon = State(initialValue: .list)
+    }
+  }
+
+  private var isListSheet: Bool {
+    switch target {
+    case .newList, .renameList: true
+    case .newGroup, .renameGroup: false
     }
   }
 
   private var sheetTitle: LocalizedStringKey {
     switch target {
     case .newList: "新建清单"
-    case .renameList: "重命名清单"
+    case .renameList: "编辑清单"
     case .newGroup: "新建分组"
     case .renameGroup: "重命名分组"
     }
@@ -632,6 +739,71 @@ private struct TodoNamePromptSheet: View {
       TextField("名称", text: $name)
         .textFieldStyle(.roundedBorder)
         .onSubmit { submit() }
+
+      if isListSheet {
+        VStack(alignment: .leading, spacing: 8) {
+          Text("颜色")
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.secondary)
+          HStack(spacing: 8) {
+            ForEach(TodoListColorPreset.allCases) { preset in
+              Button {
+                selectedColor = preset
+                colorEdited = true
+              } label: {
+                ZStack {
+                  Circle()
+                    .fill(preset.color)
+                    .frame(width: 22, height: 22)
+                  if selectedColor == preset {
+                    Circle()
+                      .strokeBorder(.white, lineWidth: 2)
+                      .frame(width: 18, height: 18)
+                  }
+                }
+              }
+              .buttonStyle(.plain)
+              .accessibilityLabel(preset.displayName)
+              .help(preset.displayName)
+            }
+          }
+        }
+
+        VStack(alignment: .leading, spacing: 8) {
+          Text("图标")
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.secondary)
+          LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5), spacing: 6) {
+            ForEach(TodoListIconPreset.allCases) { preset in
+              let isSelected = selectedIcon == preset
+              Button {
+                selectedIcon = preset
+                iconEdited = true
+              } label: {
+                Image(systemName: preset.symbolName)
+                  .font(.system(size: 14, weight: isSelected ? .semibold : .regular))
+                  .foregroundStyle(isSelected ? selectedColor.color : .secondary)
+                  .frame(maxWidth: .infinity)
+                  .frame(height: 30)
+                  .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                      .fill(isSelected ? selectedColor.color.opacity(0.14) : Color.primary.opacity(0.04))
+                  )
+                  .overlay {
+                    if isSelected {
+                      RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(selectedColor.color.opacity(0.6), lineWidth: 1)
+                    }
+                  }
+              }
+              .buttonStyle(.plain)
+              .accessibilityLabel(preset.displayName)
+              .help(preset.displayName)
+            }
+          }
+        }
+      }
+
       HStack {
         Button("取消") { dismiss() }
           .keyboardShortcut(.cancelAction)
@@ -643,7 +815,7 @@ private struct TodoNamePromptSheet: View {
       }
     }
     .padding(20)
-    .frame(width: 320)
+    .frame(width: isListSheet ? 340 : 320)
   }
 
   private func submit() {
@@ -651,9 +823,15 @@ private struct TodoNamePromptSheet: View {
     guard !clean.isEmpty else { return }
     switch target {
     case .newList(let groupID):
-      _ = store.createList(title: clean, groupID: groupID)
+      _ = store.createList(title: clean, groupID: groupID, colorKey: selectedColor.rawValue, iconKey: selectedIcon.rawValue)
     case .renameList(let list):
-      store.renameList(list.id, title: clean)
+      let titlePatch: String? = clean == initialTitle ? nil : clean
+      store.updateList(
+        list.id,
+        title: titlePatch,
+        colorKey: colorEdited ? .some(selectedColor.rawValue) : nil,
+        iconKey: iconEdited ? .some(selectedIcon.rawValue) : nil
+      )
     case .newGroup:
       _ = store.createGroup(name: clean)
     case .renameGroup(let group):

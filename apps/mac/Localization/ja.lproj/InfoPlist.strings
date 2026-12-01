@@ -5,3 +5,5 @@
 "NSAppleEventsUsageDescription" = "送信したクイックメモを Apple メモに保存します。";
 "NSLocationUsageDescription" = "「現在地を使用」をクリックしたときに、おおよその位置を取得して現地の天気を表示します。";
 "NSLocationWhenInUseUsageDescription" = "「現在地を使用」をクリックしたときに、おおよその位置を取得して現地の天気を表示します。";
+"NSCalendarsFullAccessUsageDescription" = "「今日の予定」や「予定」に macOS カレンダーの予定を表示し、選択したタスクをカレンダーに追加するために使用します。";
+"NSCalendarsWriteOnlyAccessUsageDescription" = "「カレンダーに追加」をクリックしたときに、選択したタスクを macOS カレンダーへ保存するために使用します。";

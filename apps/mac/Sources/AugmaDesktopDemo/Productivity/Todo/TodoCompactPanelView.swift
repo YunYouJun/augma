@@ -312,6 +312,8 @@ struct TodoCompactPanelView: View {
           isSelected: expanded,
           lists: store.lists,
           now: now,
+          meta: store.displayMeta(for: record),
+          showsSelectionHighlight: false,
           onToggleComplete: { store.toggleCompletion(record.id) },
           onToggleImportance: { store.toggleImportance(record.id) },
           onToggleMyDay: { store.toggleMyDay(record.id) },

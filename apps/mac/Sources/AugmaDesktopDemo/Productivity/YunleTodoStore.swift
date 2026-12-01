@@ -102,6 +102,7 @@ final class YunleTodoStore: ObservableObject {
   @Published private(set) var migrationBackupNeedsReselect = false
   @Published private(set) var listGroups: [TodoListGroup] = []
   @Published private(set) var currentDayKey: String = TodoDateCoding.localDayString(for: .now)
+  @Published private(set) var currentDayStart: Date = Calendar.current.startOfDay(for: .now)
   @Published var pendingFocusTaskID: UUID?
   @Published var undoRecurringBanner: TodoRecurringUndoBanner?
 
@@ -111,27 +112,40 @@ final class YunleTodoStore: ObservableObject {
   }
 
   let reminders: TodoReminderScheduler
+  let calendar: TodoCalendarService
   private var flushDraftHandlers: [UUID: () -> Bool] = [:]
   private var retainedUnsavedDrafts: [String: [UUID: TodoDraftSnapshot]] = [:]
 
   var connected: Bool { accountLabel != nil }
   var currentAccountUID: String? { account?.uid }
-  var lists: [YunleTodoRecord] {
-    records.values
-      .filter { $0.kind == .list && $0.deletedAt == nil }
-      .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-  }
-  var tasks: [YunleTodoRecord] {
-    records.values
-      .filter { $0.kind == .task && $0.deletedAt == nil }
-      .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-  }
+  var lists: [YunleTodoRecord] { cachedLists }
+  var tasks: [YunleTodoRecord] { cachedTasks }
 
   var canRetry: Bool { (queueErrorPaused && !pendingQueue.isEmpty) || pendingFileUnavailable }
   var pendingCount: Int { pendingQueue.count }
 
   private(set) var hasSynced = false
   private var serverRecords: [UUID: YunleTodoRecord] = [:]
+  private var cachedLists: [YunleTodoRecord] = []
+  private var cachedTasks: [YunleTodoRecord] = []
+  private var cachedTasksByList: [UUID: [YunleTodoRecord]] = [:]
+  private var cachedInboxTasks: [YunleTodoRecord] = []
+  private var cachedImportantTasks: [YunleTodoRecord] = []
+  private var cachedPlannedTasks: [YunleTodoRecord] = []
+  private var cachedOpenCountAll = 0
+  private var cachedOpenCountImportant = 0
+  private var cachedOpenCountPlanned = 0
+  private var cachedOpenCountInbox = 0
+  private var cachedOpenCountByList: [UUID: Int] = [:]
+  private var cachedMyDayOpenCount: (dayKey: String, count: Int) = ("", 0)
+  private var cachedTaskMeta: [UUID: TodoTaskDisplayMeta] = [:]
+  private var cachedTaskSnapshot: [UUID: YunleTodoRecord] = [:]
+  private var cachedTimeZoneIdentifier: String = Calendar.current.timeZone.identifier
+  private var cachedCalendarIdentifier: Calendar.Identifier = Calendar.current.identifier
+  private var sortPreferenceCache: [String: TodoSortPreference] = [:]
+  private var showCompletedCache: [String: Bool] = [:]
+  private var listOrder: [UUID] = []
+  private var taskOrderCache: [String: [UUID]] = [:]
   private var account: YunleAccount?
   private var cursor = "0"
   private var revision = UUID()
@@ -153,11 +167,13 @@ final class YunleTodoStore: ObservableObject {
        vault: any YunleAccountStorage = YunleAccountKeychain(),
        client: YunleTodoClient? = nil,
        pendingDirectory: URL = WorkspaceFile.defaultURL.deletingLastPathComponent().appending(path: "todo-pending"),
-       reminders: TodoReminderScheduler? = nil) {
+       reminders: TodoReminderScheduler? = nil,
+       calendar: TodoCalendarService? = nil) {
     self.defaults = defaults
     self.vault = vault
     self.pendingDirectory = pendingDirectory
     self.reminders = reminders ?? TodoReminderScheduler()
+    self.calendar = calendar ?? TodoCalendarService(defaults: defaults)
     self.client = client ?? YunleTodoClient()
   }
 
@@ -215,6 +231,7 @@ final class YunleTodoStore: ObservableObject {
     accountLabel = new?.label
     serverRecords = [:]
     records = [:]
+    clearDerivedCaches()
     pendingQueue = []
     queueErrorPaused = false
     pendingFileUnavailable = false
@@ -224,6 +241,7 @@ final class YunleTodoStore: ObservableObject {
     migrationBackupToken = ""
     migrationBackupNeedsReselect = false
     listGroups = []
+    listOrder = []
     occurrenceSuccessors = [:]
     pendingNotificationActions = []
     undoRecurringBanner = nil
@@ -238,6 +256,7 @@ final class YunleTodoStore: ObservableObject {
     selectedListID = new.flatMap { defaults.string(forKey: "yunleTodoList.\($0.uid)") } ?? ""
     if let uid = new?.uid {
       loadGroups(uid)
+      loadListOrder(uid)
       loadOccurrenceSuccessors(uid)
       loadPending(uid)
       restoreMigrationFiles(uid)
@@ -309,7 +328,150 @@ final class YunleTodoStore: ObservableObject {
       }
     }
     records = effective
+    rebuildDerivedCaches()
     reconcileGroupsFromLists()
+  }
+
+  private func clearDerivedCaches() {
+    cachedLists = []
+    cachedTasks = []
+    cachedTasksByList = [:]
+    cachedInboxTasks = []
+    cachedImportantTasks = []
+    cachedPlannedTasks = []
+    cachedOpenCountAll = 0
+    cachedOpenCountImportant = 0
+    cachedOpenCountPlanned = 0
+    cachedOpenCountInbox = 0
+    cachedOpenCountByList = [:]
+    cachedMyDayOpenCount = ("", 0)
+    cachedTaskMeta = [:]
+    cachedTaskSnapshot = [:]
+    sortPreferenceCache = [:]
+    showCompletedCache = [:]
+    taskOrderCache = [:]
+  }
+
+  private func rebuildDerivedCaches() {
+    let currentTZ = Calendar.current.timeZone.identifier
+    let currentCal = Calendar.current.identifier
+    let calendarUnchanged = (currentTZ == cachedTimeZoneIdentifier && currentCal == cachedCalendarIdentifier)
+
+    var rawLists: [YunleTodoRecord] = []
+    var rawTasks: [YunleTodoRecord] = []
+    rawLists.reserveCapacity(records.count / 8)
+    rawTasks.reserveCapacity(records.count)
+
+    for record in records.values where record.deletedAt == nil {
+      switch record.kind {
+      case .list: rawLists.append(record)
+      case .task: rawTasks.append(record)
+      }
+    }
+
+    let listRank = Dictionary(listOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+    if listRank.isEmpty {
+      rawLists.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    } else {
+      rawLists.sort { lhs, rhs in
+        switch (listRank[lhs.id], listRank[rhs.id]) {
+        case (let l?, let r?):
+          if l != r { return l < r }
+        case (.some, nil):
+          return true
+        case (nil, .some):
+          return false
+        case (nil, nil):
+          break
+        }
+        let titleOrder = lhs.title.localizedStandardCompare(rhs.title)
+        if titleOrder != .orderedSame { return titleOrder == .orderedAscending }
+        return lhs.id.uuidString < rhs.id.uuidString
+      }
+    }
+    rawTasks.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+
+    var byList: [UUID: [YunleTodoRecord]] = [:]
+    var inbox: [YunleTodoRecord] = []
+    var important: [YunleTodoRecord] = []
+    var planned: [YunleTodoRecord] = []
+    var metaByID: [UUID: TodoTaskDisplayMeta] = Dictionary(minimumCapacity: rawTasks.count)
+    var snapshotByID: [UUID: YunleTodoRecord] = Dictionary(minimumCapacity: rawTasks.count)
+
+    var openAll = 0
+    var openImportant = 0
+    var openPlanned = 0
+    var openInbox = 0
+    var openByList: [UUID: Int] = [:]
+    var openMyDay = 0
+    let dayKey = currentDayKey
+
+    for task in rawTasks {
+      let meta: TodoTaskDisplayMeta
+      if calendarUnchanged,
+         cachedTaskSnapshot[task.id] == task,
+         let reused = cachedTaskMeta[task.id] {
+        meta = reused
+      } else {
+        meta = TodoTaskDisplayMeta(record: task)
+      }
+      metaByID[task.id] = meta
+      snapshotByID[task.id] = task
+
+      if let listID = task.listID {
+        byList[listID, default: []].append(task)
+      } else {
+        inbox.append(task)
+      }
+      if task.important {
+        important.append(task)
+      }
+      if meta.dueDate != nil {
+        planned.append(task)
+      }
+
+      if !task.completed {
+        openAll += 1
+        if task.important { openImportant += 1 }
+        if meta.dueDate != nil { openPlanned += 1 }
+        if let listID = task.listID {
+          openByList[listID, default: 0] += 1
+        } else {
+          openInbox += 1
+        }
+        if meta.myDayDate == dayKey {
+          openMyDay += 1
+        }
+      }
+    }
+
+    cachedLists = rawLists
+    cachedTasks = rawTasks
+    cachedTasksByList = byList
+    cachedInboxTasks = inbox
+    cachedImportantTasks = important
+    cachedPlannedTasks = planned
+    cachedOpenCountAll = openAll
+    cachedOpenCountImportant = openImportant
+    cachedOpenCountPlanned = openPlanned
+    cachedOpenCountInbox = openInbox
+    cachedOpenCountByList = openByList
+    cachedMyDayOpenCount = (dayKey, openMyDay)
+    cachedTaskMeta = metaByID
+    cachedTaskSnapshot = snapshotByID
+    cachedTimeZoneIdentifier = currentTZ
+    cachedCalendarIdentifier = currentCal
+  }
+
+  private func rebuildMyDayCache(for dayKey: String) {
+    var count = 0
+    for task in cachedTasks where !task.completed {
+      let myDay = cachedTaskMeta[task.id]?.myDayDate ?? task.myDayDate
+      if myDay == dayKey {
+        count += 1
+      }
+    }
+    cachedMyDayOpenCount = (dayKey, count)
   }
 
   private func enqueue(_ mutations: [TodoQueuedMutation], triggerDrain: Bool = true) -> Bool {
@@ -1127,7 +1289,7 @@ final class YunleTodoStore: ObservableObject {
   // MARK: - List & Group Management
 
   @discardableResult
-  func createList(title: String, groupID: String? = nil) -> UUID? {
+  func createList(title: String, groupID: String? = nil, colorKey: String? = nil, iconKey: String? = nil) -> UUID? {
     let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !clean.isEmpty, account != nil else { return nil }
     let listID = UUID()
@@ -1135,8 +1297,20 @@ final class YunleTodoStore: ObservableObject {
     if let groupID, let group = listGroups.first(where: { $0.id == groupID }) {
       fields["group"] = .object(["id": .string(group.id), "name": .string(group.name)])
     }
+    if let colorKey, !colorKey.isEmpty, colorKey != TodoListColorPreset.orange.rawValue {
+      fields["colorKey"] = .string(colorKey)
+    }
+    if let iconKey, !iconKey.isEmpty, iconKey != TodoListIconPreset.list.rawValue {
+      fields["iconKey"] = .string(iconKey)
+    }
     let op = TodoQueuedMutation(recordID: listID, kind: .list, operation: .create(fields))
     guard enqueue([op]) else { return nil }
+    if !listOrder.isEmpty, let uid = account?.uid {
+      listOrder.append(listID)
+      saveListOrder(uid)
+      objectWillChange.send()
+      rebuildDerivedCaches()
+    }
     return listID
   }
 
@@ -1146,13 +1320,58 @@ final class YunleTodoStore: ObservableObject {
     _ = enqueue([TodoQueuedMutation(recordID: id, kind: .list, operation: .patch(["title": .set(.string(String(clean.prefix(256))))]))])
   }
 
+  func updateList(_ id: UUID, title: String? = nil, colorKey: String?? = nil, iconKey: String?? = nil) {
+    guard let list = records[id], list.kind == .list else { return }
+    var patch: [String: TodoPatchValue] = [:]
+    if let title {
+      let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !clean.isEmpty else { return }
+      patch["title"] = .set(.string(String(clean.prefix(256))))
+    }
+    if let colorKey {
+      if let value = colorKey, !value.isEmpty, value != TodoListColorPreset.orange.rawValue {
+        patch["colorKey"] = .set(.string(value))
+      } else {
+        patch["colorKey"] = .remove
+      }
+    }
+    if let iconKey {
+      if let value = iconKey, !value.isEmpty, value != TodoListIconPreset.list.rawValue {
+        patch["iconKey"] = .set(.string(value))
+      } else {
+        patch["iconKey"] = .remove
+      }
+    }
+    guard !patch.isEmpty else { return }
+    _ = enqueue([TodoQueuedMutation(recordID: id, kind: .list, operation: .patch(patch))])
+  }
+
   func deleteList(_ id: UUID) {
     guard let list = records[id], list.kind == .list else { return }
+    if let uid = account?.uid, listOrder.contains(id) {
+      listOrder.removeAll { $0 == id }
+      saveListOrder(uid)
+    }
     _ = enqueue([TodoQueuedMutation(recordID: id, kind: .list, operation: .delete)])
   }
 
-  func assignList(_ listID: UUID, toGroup groupID: String?) {
+  func assignList(_ listID: UUID, toGroup groupID: String?, appendToGroupEnd: Bool = true) {
     guard let list = records[listID], list.kind == .list else { return }
+    if appendToGroupEnd,
+       let uid = account?.uid,
+       !listOrder.isEmpty,
+       list.listGroupInfo?.id != groupID {
+      var ordered = cachedLists.map(\.id)
+      ordered.removeAll { $0 == listID }
+      if let groupID,
+         let lastMemberIdx = ordered.lastIndex(where: { records[$0]?.listGroupInfo?.id == groupID }) {
+        ordered.insert(listID, at: ordered.index(after: lastMemberIdx))
+      } else {
+        ordered.append(listID)
+      }
+      listOrder = ordered
+      saveListOrder(uid)
+    }
     if let groupID, let group = listGroups.first(where: { $0.id == groupID }) {
       _ = enqueue([TodoQueuedMutation(
         recordID: listID,
@@ -1162,6 +1381,77 @@ final class YunleTodoStore: ObservableObject {
     } else {
       _ = enqueue([TodoQueuedMutation(recordID: listID, kind: .list, operation: .patch(["group": .remove]))])
     }
+  }
+
+  func moveGroup(_ draggedGroupID: String, toTargetGroup targetGroupID: String) {
+    guard let uid = account?.uid,
+          draggedGroupID != targetGroupID,
+          let sourceIdx = listGroups.firstIndex(where: { $0.id == draggedGroupID }),
+          let targetIdx = listGroups.firstIndex(where: { $0.id == targetGroupID }) else { return }
+    var updated = listGroups
+    let moved = updated.remove(at: sourceIdx)
+    updated.insert(moved, at: targetIdx)
+    for idx in updated.indices {
+      updated[idx].order = idx
+    }
+    listGroups = updated
+    saveGroups(uid)
+  }
+
+  func moveList(_ draggedID: UUID, toTargetList targetID: UUID) {
+    guard let uid = account?.uid,
+          draggedID != targetID,
+          let dragged = records[draggedID], dragged.kind == .list, dragged.deletedAt == nil,
+          let target = records[targetID], target.kind == .list, target.deletedAt == nil else { return }
+    var ordered = cachedLists.map(\.id)
+    guard let sourceIdx = ordered.firstIndex(of: draggedID),
+          let targetIdx = ordered.firstIndex(of: targetID) else { return }
+    let sameContainer = dragged.listGroupInfo?.id == target.listGroupInfo?.id
+    ordered.remove(at: sourceIdx)
+    if sameContainer {
+      ordered.insert(draggedID, at: targetIdx)
+    } else {
+      let insertIdx = ordered.firstIndex(of: targetID) ?? ordered.endIndex
+      ordered.insert(draggedID, at: insertIdx)
+    }
+    listOrder = ordered
+    saveListOrder(uid)
+    if !sameContainer {
+      assignList(draggedID, toGroup: target.listGroupInfo?.id, appendToGroupEnd: false)
+    } else {
+      objectWillChange.send()
+      rebuildDerivedCaches()
+    }
+  }
+
+  func moveListToUngroupedEnd(_ listID: UUID) {
+    guard let uid = account?.uid,
+          let list = records[listID], list.kind == .list, list.deletedAt == nil else { return }
+    var ordered = cachedLists.map(\.id)
+    guard let idx = ordered.firstIndex(of: listID) else { return }
+    if list.listGroupInfo != nil {
+      ordered.remove(at: idx)
+      ordered.append(listID)
+      listOrder = ordered
+      saveListOrder(uid)
+      assignList(listID, toGroup: nil, appendToGroupEnd: false)
+    } else if idx != ordered.count - 1 {
+      ordered.remove(at: idx)
+      ordered.append(listID)
+      listOrder = ordered
+      saveListOrder(uid)
+      objectWillChange.send()
+      rebuildDerivedCaches()
+    }
+  }
+
+  private func loadListOrder(_ uid: String) {
+    let raw = defaults.stringArray(forKey: "yunleTodoListOrder.\(uid)") ?? []
+    listOrder = raw.compactMap(UUID.init(uuidString:))
+  }
+
+  private func saveListOrder(_ uid: String) {
+    defaults.set(listOrder.map { $0.uuidString.lowercased() }, forKey: "yunleTodoListOrder.\(uid)")
   }
 
   @discardableResult
@@ -1250,35 +1540,70 @@ final class YunleTodoStore: ObservableObject {
 
   func listTitle(for id: UUID?) -> String {
     guard let id else { return String(appLocalized: "收件箱") }
-    return records[id]?.title ?? String(appLocalized: "原清单不可用")
+    if let list = records[id], list.kind == .list, list.deletedAt == nil {
+      return list.title
+    }
+    return String(appLocalized: "原清单不可用")
+  }
+
+  func displayMeta(for record: YunleTodoRecord) -> TodoTaskDisplayMeta {
+    if Calendar.current.timeZone.identifier == cachedTimeZoneIdentifier,
+       Calendar.current.identifier == cachedCalendarIdentifier,
+       let cached = cachedTaskMeta[record.id] {
+      return cached
+    }
+    return TodoTaskDisplayMeta(record: record)
   }
 
   func openCount(for scope: TodoScope, now: Date = .now) -> Int {
-    tasksForScope(scope, now: now).filter { !$0.completed }.count
+    switch scope {
+    case .myDay:
+      let dayKey = TodoDateCoding.localDayString(for: now)
+      if dayKey == cachedMyDayOpenCount.dayKey {
+        return cachedMyDayOpenCount.count
+      }
+      var count = 0
+      for task in cachedTasks where !task.completed {
+        let myDay = cachedTaskMeta[task.id]?.myDayDate ?? task.myDayDate
+        if myDay == dayKey { count += 1 }
+      }
+      return count
+    case .important:
+      return cachedOpenCountImportant
+    case .planned:
+      return cachedOpenCountPlanned
+    case .all:
+      return cachedOpenCountAll
+    case .inbox:
+      return cachedOpenCountInbox
+    case .list(let listID):
+      return cachedOpenCountByList[listID] ?? 0
+    }
   }
 
   func openCount(forGroup groupID: String) -> Int {
-    let memberIDs = Set(lists.filter { $0.listGroupInfo?.id == groupID }.map(\.id))
-    return tasks.filter { task in
-      guard !task.completed, let listID = task.listID else { return false }
-      return memberIDs.contains(listID)
-    }.count
+    var total = 0
+    for list in cachedLists where list.listGroupInfo?.id == groupID {
+      total += cachedOpenCountByList[list.id] ?? 0
+    }
+    return total
   }
 
   func tasksForScope(_ scope: TodoScope, now: Date = .now) -> [YunleTodoRecord] {
     switch scope {
     case .myDay:
-      return tasks.filter { $0.isInMyDay(on: now) }
+      let dayKey = TodoDateCoding.localDayString(for: now)
+      return cachedTasks.filter { (cachedTaskMeta[$0.id]?.myDayDate ?? $0.myDayDate) == dayKey }
     case .important:
-      return tasks.filter(\.important)
+      return cachedImportantTasks
     case .planned:
-      return tasks.filter { $0.dueDate() != nil }
+      return cachedPlannedTasks
     case .all:
-      return tasks
+      return cachedTasks
     case .inbox:
-      return tasks.filter { $0.listID == nil }
+      return cachedInboxTasks
     case .list(let listID):
-      return tasks.filter { $0.listID == listID }
+      return cachedTasksByList[listID] ?? []
     }
   }
 
@@ -1365,21 +1690,67 @@ final class YunleTodoStore: ObservableObject {
     return Array(sorted.prefix(limit))
   }
 
+  func manualTaskOrder(for scope: TodoScope) -> [UUID: Int] {
+    guard let uid = account?.uid else { return [:] }
+    let key = scope.storageKey
+    let ids: [UUID]
+    if let cached = taskOrderCache[key] {
+      ids = cached
+    } else {
+      let raw = defaults.stringArray(forKey: "yunleTodoTaskOrder.\(uid).\(key)") ?? []
+      ids = raw.compactMap(UUID.init(uuidString:))
+      taskOrderCache[key] = ids
+    }
+    return Dictionary(ids.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+  }
+
+  func moveTaskOrder(_ draggedTaskID: UUID,
+                     toTargetTask targetTaskID: UUID,
+                     in scope: TodoScope,
+                     visibleOpenTaskIDs: [UUID]) {
+    guard let uid = account?.uid,
+          draggedTaskID != targetTaskID,
+          scope != .planned else { return }
+    var ordered = visibleOpenTaskIDs
+    guard let sourceIdx = ordered.firstIndex(of: draggedTaskID),
+          let targetIdx = ordered.firstIndex(of: targetTaskID) else { return }
+    ordered.remove(at: sourceIdx)
+    ordered.insert(draggedTaskID, at: targetIdx)
+    objectWillChange.send()
+    let key = scope.storageKey
+    taskOrderCache[key] = ordered
+    defaults.set(ordered.map { $0.uuidString.lowercased() }, forKey: "yunleTodoTaskOrder.\(uid).\(key)")
+  }
+
   func filteredAndSortedTasks(scope: TodoScope,
                               search: String,
                               includeCompleted: Bool,
                               now: Date = .now) -> (open: [(YunleTodoRecord, String?)], completed: [(YunleTodoRecord, String?)]) {
     let scoped = tasksForScope(scope, now: now)
     let pref = sortPreference(for: scope)
-    let sorted = TodoSortEngine.sort(scoped, by: pref)
+    let manualOrder = pref.field == .manualDefault ? manualTaskOrder(for: scope) : [:]
+    let sorted = TodoSortEngine.sort(scoped, by: pref, manualOrder: manualOrder)
+    let cleanSearch = search.trimmingCharacters(in: .whitespacesAndNewlines)
 
     var open: [(YunleTodoRecord, String?)] = []
     var completed: [(YunleTodoRecord, String?)] = []
+    open.reserveCapacity(sorted.count)
+
+    if cleanSearch.isEmpty {
+      for task in sorted {
+        if task.completed {
+          if includeCompleted { completed.append((task, nil)) }
+        } else {
+          open.append((task, nil))
+        }
+      }
+      return (open, completed)
+    }
 
     for task in sorted {
       let match = TodoSearchEngine.match(
         record: task,
-        query: search,
+        query: cleanSearch,
         listTitle: listTitle(for: task.listID),
         attachmentNames: attachmentNames(for: task.id)
       )
@@ -1400,9 +1771,13 @@ final class YunleTodoStore: ObservableObject {
                        calendar: Calendar = .current) -> [TodoPlannedSection] {
     let openAndCompleted = filteredAndSortedTasks(scope: .planned, search: search, includeCompleted: includeCompleted, now: now)
     let allMatched = openAndCompleted.open.map(\.0) + openAndCompleted.completed.map(\.0)
+    let useCachedDue = calendar == .current
     var grouped: [TodoPlannedBucket: [YunleTodoRecord]] = [:]
     for task in allMatched {
-      guard let due = task.dueDate(calendar: calendar) else { continue }
+      let due = useCachedDue
+        ? (cachedTaskMeta[task.id]?.dueDate ?? task.dueDate(calendar: calendar))
+        : task.dueDate(calendar: calendar)
+      guard let due else { continue }
       let bucket = TodoDateCoding.plannedBucket(for: due, now: now, calendar: calendar)
       switch filter {
       case .all: break
@@ -1419,41 +1794,68 @@ final class YunleTodoStore: ObservableObject {
   }
 
   func sortPreference(for scope: TodoScope) -> TodoSortPreference {
-    guard let uid = account?.uid,
-          let data = defaults.data(forKey: "yunleTodoSort.\(uid).\(scope.storageKey)"),
-          let decoded = try? JSONDecoder().decode(TodoSortPreference.self, from: data) else {
-      return .default
+    guard let uid = account?.uid else { return .default }
+    let key = scope.storageKey
+    if let cached = sortPreferenceCache[key] { return cached }
+    let resolved: TodoSortPreference
+    if let data = defaults.data(forKey: "yunleTodoSort.\(uid).\(key)"),
+       let decoded = try? JSONDecoder().decode(TodoSortPreference.self, from: data) {
+      resolved = decoded
+    } else {
+      resolved = .default
     }
-    return decoded
+    sortPreferenceCache[key] = resolved
+    return resolved
   }
 
   func setSortPreference(_ pref: TodoSortPreference, for scope: TodoScope) {
     objectWillChange.send()
+    let key = scope.storageKey
+    sortPreferenceCache[key] = pref
     guard let uid = account?.uid, let data = try? JSONEncoder().encode(pref) else { return }
-    defaults.set(data, forKey: "yunleTodoSort.\(uid).\(scope.storageKey)")
+    defaults.set(data, forKey: "yunleTodoSort.\(uid).\(key)")
   }
 
   func showCompleted(for scope: TodoScope) -> Bool {
     guard let uid = account?.uid else { return true }
-    let key = "yunleTodoShowCompleted.\(uid).\(scope.storageKey)"
-    if defaults.object(forKey: key) == nil { return true }
-    return defaults.bool(forKey: key)
+    let key = scope.storageKey
+    if let cached = showCompletedCache[key] { return cached }
+    let defaultsKey = "yunleTodoShowCompleted.\(uid).\(key)"
+    let resolved = defaults.object(forKey: defaultsKey) == nil ? true : defaults.bool(forKey: defaultsKey)
+    showCompletedCache[key] = resolved
+    return resolved
   }
 
   func setShowCompleted(_ value: Bool, for scope: TodoScope) {
     objectWillChange.send()
+    let key = scope.storageKey
+    showCompletedCache[key] = value
     guard let uid = account?.uid else { return }
-    defaults.set(value, forKey: "yunleTodoShowCompleted.\(uid).\(scope.storageKey)")
+    defaults.set(value, forKey: "yunleTodoShowCompleted.\(uid).\(key)")
   }
 
   // MARK: - Environment Time Rollover, Notifications & Draft Flush
 
   func handleEnvironmentTimeChange(now: Date = .now) {
     let nextKey = TodoDateCoding.localDayString(for: now)
-    if nextKey != currentDayKey {
+    let nextStart = Calendar.current.startOfDay(for: now)
+    let calendarChanged = Calendar.current.timeZone.identifier != cachedTimeZoneIdentifier
+      || Calendar.current.identifier != cachedCalendarIdentifier
+    let dayChanged = nextKey != currentDayKey
+
+    if dayChanged {
       currentDayKey = nextKey
     }
+    if nextStart != currentDayStart {
+      currentDayStart = nextStart
+    }
+    if calendarChanged {
+      rebuildDerivedCaches()
+    } else if dayChanged {
+      rebuildMyDayCache(for: nextKey)
+    }
     reconcileReminders(now: now)
+    calendar.refreshIfEnabled(referenceDate: now)
   }
 
   func reconcileReminders(now: Date = .now) {
@@ -1507,8 +1909,13 @@ final class YunleTodoStore: ObservableObject {
           task.deletedAt == nil,
           !task.completed,
           task.isReminderOn,
-          let currentOccurrenceISO = task.reminderOccurrenceISO,
-          currentOccurrenceISO == reminderISO else {
+          let currentOccurrenceISO = task.reminderOccurrenceISO else {
+      return
+    }
+    let matchesCurrent = currentOccurrenceISO == reminderISO
+    let matchesLegacy = !matchesCurrent
+      && TodoDateCoding.legacyReminderOccurrenceISO(from: task.value?["reminderDateTime"]) == reminderISO
+    guard matchesCurrent || matchesLegacy else {
       return
     }
     switch action {
