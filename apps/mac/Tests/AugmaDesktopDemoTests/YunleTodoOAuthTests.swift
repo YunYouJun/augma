@@ -49,6 +49,18 @@ private actor TestIssuer {
 }
 
 final class YunleTodoOAuthTests: XCTestCase {
+  @MainActor func testBrowserCallbackOnBackgroundQueueResumesOnce() async throws {
+    let expected = try XCTUnwrap(URL(string: YunleTodoOAuth.callback))
+    let received = try await withCheckedThrowingContinuation { continuation in
+      let callback = TodoAuthCallback(continuation)
+      DispatchQueue.global().async {
+        callback.finish(expected, nil)
+        callback.finish(nil, CancellationError())
+      }
+    }
+    XCTAssertEqual(received, expected)
+  }
+
   func testOnlyExactCallbackWithMatchingStateAndIssuerIsAccepted() throws {
     let callback = YunleTodoOAuth.callback
     let query = "?iss=\(YunleTodoOAuth.issuer)&state=s&code=c"
