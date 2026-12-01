@@ -124,6 +124,23 @@ final class NativeCameraTests: XCTestCase {
     store.shutdown()
   }
 
+  func testDuplicateConsumerUnregisterDoesNotExtendVisibilityHandoffDelay() async throws {
+    let (store, engine, _, consumer) = fixture(visibilityDelay: .milliseconds(60))
+    store.start()
+    await settle()
+    XCTAssertTrue(store.running)
+
+    store.setConsumerVisible(consumer, false)
+    try await Task.sleep(for: .milliseconds(35))
+    // A second unregister for the already-removed consumer must be a no-op and not restart the 60 ms timer.
+    store.setConsumerVisible(consumer, false)
+    try await Task.sleep(for: .milliseconds(45))
+
+    XCTAssertFalse(store.running)
+    XCTAssertEqual(engine.stops, 1)
+    store.shutdown()
+  }
+
   func testBackgroundSleepAndShutdownNeverAutomaticallyResumeCapture() async {
     let (store, engine, _, _) = fixture()
     store.start()

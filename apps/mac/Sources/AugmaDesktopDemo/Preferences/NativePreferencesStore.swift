@@ -42,6 +42,35 @@ enum NativeSceneLanguage: String, CaseIterable, Identifiable, Sendable {
   }
 }
 
+enum NativeAccentStyle: String, CaseIterable, Identifiable, Sendable {
+  case system
+  case augma
+
+  var id: String { rawValue }
+
+  var displayName: String {
+    switch self {
+    case .system: String(appLocalized: "跟随系统")
+    case .augma: String(appLocalized: "Augma 品牌色")
+    }
+  }
+
+  var tintColor: Color? {
+    switch self {
+    case .system: nil
+    case .augma: .augmaAccent
+    }
+  }
+}
+
+struct NativeAccentTintModifier: ViewModifier {
+  @ObservedObject var preferences: NativePreferencesStore
+
+  func body(content: Content) -> some View {
+    content.tint(preferences.accentStyle.tintColor)
+  }
+}
+
 /// The app owns scene preferences even when no simulator WebView exists.
 @MainActor
 final class NativePreferencesStore: ObservableObject {
@@ -49,7 +78,12 @@ final class NativePreferencesStore: ObservableObject {
   static let migrationKey = "augma.nativeScenePreferences.migrated.v1"
   static let showsClockKey = "augma.hud.clock-visible"
   static let dockBottomInsetKey = "augma.hud.dock-bottom-inset"
+  static let accentStyleKey = "augma.ui.accentStyle"
   static let dockBottomInsetRange: ClosedRange<Double> = 0...120
+
+  @Published var accentStyle: NativeAccentStyle {
+    didSet { defaults.set(accentStyle.rawValue, forKey: Self.accentStyleKey) }
+  }
 
   @Published var dockBottomInset: Double {
     didSet {
@@ -121,6 +155,7 @@ final class NativePreferencesStore: ObservableObject {
   init(defaults: UserDefaults = .standard, preferredLocalizations: [String]? = nil,
        systemLanguages: (() -> [String])? = nil, synchronizesAppLanguage: Bool = false) {
     self.defaults = defaults
+    accentStyle = defaults.string(forKey: Self.accentStyleKey).flatMap(NativeAccentStyle.init(rawValue:)) ?? .system
     showsClock = defaults.bool(forKey: Self.showsClockKey)
     dockBottomInset = Self.normalizedDockBottomInset(
       (defaults.object(forKey: Self.dockBottomInsetKey) as? NSNumber)?.doubleValue
@@ -202,6 +237,7 @@ final class NativePreferencesStore: ObservableObject {
 
   func reset() {
     value = defaultValue
+    accentStyle = .system
     showsClock = false
     dockBottomInset = Double(ImmersiveLayout.defaultDockBottomInset)
   }

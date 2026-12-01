@@ -194,40 +194,80 @@ private struct DockTooltipLabel: View {
   let title: String
   let maxTextWidth: CGFloat
   var tipOffset: CGFloat = 0
+  @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
+    let shape = DockTooltipShape(tipOffset: tipOffset)
     Text(title)
       .font(.system(size: 13))
       .foregroundStyle(.primary)
       .lineLimit(1)
       .truncationMode(.middle)
-      .frame(minWidth: 20, maxWidth: maxTextWidth)
-      .padding(.horizontal, 14).padding(.top, 6).padding(.bottom, 13)
-      .glassEffect(.regular, in: DockTooltipShape(tipOffset: tipOffset))
+      .frame(minWidth: min(36, maxTextWidth), maxWidth: maxTextWidth)
+      .padding(.horizontal, 14)
+      .padding(.top, 6)
+      .padding(.bottom, 6 + DockTooltipShape.pointerHeight)
+      .background {
+        shape
+          .fill(colorScheme == .dark ? Color.black.opacity(0.28) : Color.white.opacity(0.72))
+          .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.38 : 0.14), radius: 6, y: 2.5)
+          .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.22 : 0.08), radius: 1.5, y: 0.5)
+      }
+      .glassEffect(.regular, in: shape)
+      .overlay {
+        shape
+          .stroke(Color.white.opacity(colorScheme == .dark ? 0.14 : 0.78), lineWidth: 1.25)
+          .clipShape(shape)
+      }
+      .overlay {
+        shape
+          .stroke(colorScheme == .dark ? Color.white.opacity(0.18) : Color.black.opacity(0.09), lineWidth: 0.5)
+      }
       .padding(Self.shadowInset)
       .fixedSize()
       .accessibilityHidden(true)
   }
 }
 
-private struct DockTooltipShape: Shape {
+struct DockTooltipShape: Shape {
+  static let pointerHeight: CGFloat = 7
+  static let pointerHalfWidth: CGFloat = 8
+
   var tipOffset: CGFloat = 0
 
   func path(in rect: CGRect) -> Path {
-    let bottom = rect.maxY - 7
-    let radius = (bottom - rect.minY) / 2
-    let tipX = min(max(rect.midX + tipOffset, rect.minX + radius + 8), rect.maxX - radius - 8)
+    let bottom = max(rect.minY, rect.maxY - Self.pointerHeight)
+    let radius = max(0, (bottom - rect.minY) / 2)
+    let availableHalfWidth = min(Self.pointerHalfWidth, max(0, (rect.width - radius * 2) / 2))
+    let minTipX = rect.minX + radius + availableHalfWidth
+    let maxTipX = rect.maxX - radius - availableHalfWidth
+    let tipX = minTipX <= maxTipX
+      ? min(max(rect.midX + tipOffset, minTipX), maxTipX)
+      : rect.midX
+    let tipY = rect.maxY - 0.5
+
     return Path { path in
       path.move(to: CGPoint(x: rect.minX + radius, y: rect.minY))
       path.addLine(to: CGPoint(x: rect.maxX - radius, y: rect.minY))
       path.addArc(center: CGPoint(x: rect.maxX - radius, y: rect.minY + radius), radius: radius,
                   startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: false)
-      path.addLine(to: CGPoint(x: tipX + 10, y: bottom))
-      path.addCurve(to: CGPoint(x: tipX + 2, y: rect.maxY - 1),
-                    control1: CGPoint(x: tipX + 6, y: bottom), control2: CGPoint(x: tipX + 4, y: rect.maxY - 3))
-      path.addQuadCurve(to: CGPoint(x: tipX - 2, y: rect.maxY - 1), control: CGPoint(x: tipX, y: rect.maxY + 1))
-      path.addCurve(to: CGPoint(x: tipX - 10, y: bottom),
-                    control1: CGPoint(x: tipX - 4, y: rect.maxY - 3), control2: CGPoint(x: tipX - 6, y: bottom))
+      if availableHalfWidth >= 2 {
+        path.addLine(to: CGPoint(x: tipX + availableHalfWidth, y: bottom))
+        path.addCurve(
+          to: CGPoint(x: tipX + 1.6, y: tipY - 0.8),
+          control1: CGPoint(x: tipX + availableHalfWidth * 0.52, y: bottom),
+          control2: CGPoint(x: tipX + 3.0, y: tipY - 2.6)
+        )
+        path.addQuadCurve(
+          to: CGPoint(x: tipX - 1.6, y: tipY - 0.8),
+          control: CGPoint(x: tipX, y: tipY + 0.6)
+        )
+        path.addCurve(
+          to: CGPoint(x: tipX - availableHalfWidth, y: bottom),
+          control1: CGPoint(x: tipX - 3.0, y: tipY - 2.6),
+          control2: CGPoint(x: tipX - availableHalfWidth * 0.52, y: bottom)
+        )
+      }
       path.addLine(to: CGPoint(x: rect.minX + radius, y: bottom))
       path.addArc(center: CGPoint(x: rect.minX + radius, y: rect.minY + radius), radius: radius,
                   startAngle: .degrees(90), endAngle: .degrees(270), clockwise: false)

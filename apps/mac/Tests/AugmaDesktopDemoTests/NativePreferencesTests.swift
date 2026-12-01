@@ -394,6 +394,25 @@ final class NativePreferencesTests: XCTestCase {
     }
   }
 
+  func testAccentStyleDefaultsToSystemPersistsIndependentlyAndResets() {
+    withDefaults { defaults in
+      let store = NativePreferencesStore(defaults: defaults, preferredLocalizations: ["zh-Hans"])
+      store.value.dark = true
+      let sceneData = defaults.data(forKey: NativePreferencesStore.preferencesKey)
+      XCTAssertEqual(store.accentStyle, .system)
+      XCTAssertNil(defaults.object(forKey: NativePreferencesStore.accentStyleKey))
+
+      store.accentStyle = .augma
+      let restored = NativePreferencesStore(defaults: defaults, preferredLocalizations: ["zh-Hans"])
+      XCTAssertEqual(restored.accentStyle, .augma)
+      XCTAssertEqual(defaults.data(forKey: NativePreferencesStore.preferencesKey), sceneData)
+
+      restored.reset()
+      XCTAssertEqual(restored.accentStyle, .system)
+      XCTAssertEqual(NativePreferencesStore(defaults: defaults, preferredLocalizations: ["zh-Hans"]).accentStyle, .system)
+    }
+  }
+
   private func withDefaults(_ body: (UserDefaults) throws -> Void) rethrows {
     let name = "augma-native-preferences-tests-" + UUID().uuidString
     let defaults = UserDefaults(suiteName: name)!

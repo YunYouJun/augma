@@ -44,7 +44,7 @@ final class HudAppDelegate: NSObject, NSApplicationDelegate {
   let projectWorkspaces = ProjectWorkspaceStore(persistence: ProjectWorkspaceFile(url: ProjectWorkspaceFile.defaultURL),
     craftHub: CraftHubConnectionStore(persistence: CraftHubConnectionFile(url: CraftHubConnectionFile.defaultURL)))
   lazy var commands = WorkspaceCommands(store: workspace, captures: captures)
-  private lazy var commandPalette = CommandPaletteController(commands: commands, store: workspace)
+  private lazy var commandPalette = CommandPaletteController(commands: commands, store: workspace, preferences: preferences)
   private let weChatVoiceInput = WeChatVoiceInput()
   private let weChatVoiceShortcutMonitor = WeChatVoiceShortcutMonitor()
   private var weChatVoiceHoldTask: Task<Void, Never>?
@@ -184,7 +184,7 @@ final class HudAppDelegate: NSObject, NSApplicationDelegate {
       monitor: monitor,
       openMonitor: { [weak self] in self?.openModule(.monitor) },
       hideWindow: { [weak self] in self?.hideWindow() }
-    ).tint(.augmaAccent).appLocalized())
+    ).modifier(NativeAccentTintModifier(preferences: preferences)).appLocalized())
     panel.center()
     self.panel = panel
     monitor.onHUDPinnedChanged = { [weak self] pinned in
@@ -214,7 +214,11 @@ final class HudAppDelegate: NSObject, NSApplicationDelegate {
       panel.hidesOnDeactivate = false
       panel.level = .floating
       panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-      panel.contentView = NSHostingView(rootView: QuickCaptureUtilityView(store: workspace, commands: commands, companion: craftHubCompanion) { [weak panel] in panel?.close() }.tint(.augmaAccent).appLocalized(windowTitle: "快速记录"))
+      panel.contentView = NSHostingView(
+        rootView: QuickCaptureUtilityView(store: workspace, commands: commands, companion: craftHubCompanion) { [weak panel] in panel?.close() }
+          .modifier(NativeAccentTintModifier(preferences: preferences))
+          .appLocalized(windowTitle: "快速记录")
+      )
       panel.center()
       capturePanel = panel
     }

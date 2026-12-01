@@ -163,13 +163,15 @@ struct ImmersiveDockView: View {
     }
   }
 
+  func isSelected(_ item: NativeDockItem) -> Bool { selected(item) }
+
   private func selected(_ item: NativeDockItem) -> Bool {
     if let plugin = item.plugin { return session.selection == .plugin && session.activePluginID == plugin.id }
     if item.application != nil { return false }
     return switch item {
     case .mirror: mirrored
     case .hud: preferences.value.showHud
-    default: item.module == session.selection && preferences.value.showHud
+    default: item.module != nil && item.module == session.selection && preferences.value.showHud
     }
   }
 

@@ -98,7 +98,6 @@ struct HudView: View {
       .foregroundStyle(.primary)
       .padding(20)
     }
-    .tint(.augmaAccent)
     .augmaMaterialize(active: model.windowVisible)
     .background {
       SystemMonitorVisibilityView { visible in

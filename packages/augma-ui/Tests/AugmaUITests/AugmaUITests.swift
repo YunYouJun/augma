@@ -1,5 +1,8 @@
 import Foundation
 import SwiftUI
+#if canImport(AppKit)
+import AppKit
+#endif
 import XCTest
 @testable import AugmaUI
 
@@ -55,7 +58,9 @@ final class AugmaUITests: XCTestCase {
   func testViewsAndModifiersConstructCleanly() {
     let orb = AugmaGlassOrbButton(title: "Settings", symbol: "gearshape", badge: 3) {}
     let label = AugmaOrbLabel(symbol: "command", tint: .augmaCyan, selected: true)
+    let hoveredLabel = AugmaOrbLabel(symbol: "eye", tint: .augmaCyan, selected: false, hovered: true, bounceTrigger: 1)
     let menuOrb = Image(systemName: "line.3.horizontal").augmaOrbChrome(tint: .augmaCyan, selected: true)
+    let hoveredMenuOrb = Image(systemName: "line.3.horizontal").augmaOrbChrome(tint: .augmaCyan, selected: false, hovered: true)
     let ring = AugmaRing(size: 64, spinning: false)
     let ping = StatusPing(color: .augmaHealthy, active: false)
     let bar = AugmaGlassActionBar {
@@ -67,7 +72,9 @@ final class AugmaUITests: XCTestCase {
     let materialized = VStack {
       orb
       label
+      hoveredLabel
       menuOrb
+      hoveredMenuOrb
       ring
       ping
       bar
@@ -79,4 +86,19 @@ final class AugmaUITests: XCTestCase {
     let mirror = Mirror(reflecting: materialized)
     XCTAssertGreaterThan(mirror.children.count, 0)
   }
+
+  #if canImport(AppKit)
+  @MainActor
+  func testOrbLabelKeepsFixedLayoutAcrossHoverSelectionAndBounceUpdates() {
+    let host = NSHostingView(
+      rootView: AugmaOrbLabel(symbol: "eye", tint: .augmaCyan, selected: false, hovered: false, bounceTrigger: 0)
+    )
+    host.layoutSubtreeIfNeeded()
+    XCTAssertEqual(host.fittingSize, CGSize(width: 44, height: 44))
+
+    host.rootView = AugmaOrbLabel(symbol: "eye", tint: .augmaCyan, selected: true, hovered: true, bounceTrigger: 1)
+    host.layoutSubtreeIfNeeded()
+    XCTAssertEqual(host.fittingSize, CGSize(width: 44, height: 44))
+  }
+  #endif
 }

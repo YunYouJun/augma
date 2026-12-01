@@ -18,6 +18,15 @@ struct NativeScenePreferencesView: View {
         Text("语言即时应用到所有窗口、菜单及内置插件，并在重启后保留。")
           .font(.caption).foregroundStyle(.secondary)
       }
+      Section("强调色") {
+        Picker("强调色", selection: $store.accentStyle) {
+          ForEach(NativeAccentStyle.allCases) { style in
+            Text(style.displayName).tag(style)
+          }
+        }
+        Text("控制按钮与表单的高亮强调色；选择「跟随系统」时遵循 macOS 系统设置。")
+          .font(.caption).foregroundStyle(.secondary)
+      }
       Section("场景外观") {
         Toggle("深色场景", isOn: store.binding(\.dark))
         Toggle("专注模式", isOn: store.binding(\.focus))

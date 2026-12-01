@@ -174,7 +174,8 @@ final class ImmersiveOverlayController: NSObject {
           self.interactiveRegions = regions
           self.updateMouseInterception()
         }
-      ).appLocalized(windowTitle: "Augma 沉浸模式"))
+      ).modifier(NativeAccentTintModifier(preferences: preferences))
+      .appLocalized(windowTitle: "Augma 沉浸模式"))
       model.immersiveVisible = true
       mouseTrackingTimer?.fireDate = .now
       NSApp.unhide(nil)

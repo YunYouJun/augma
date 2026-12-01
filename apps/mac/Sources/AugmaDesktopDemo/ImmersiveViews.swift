@@ -16,6 +16,7 @@ struct ImmersiveCanvasView: View {
   let playsLinkStart: Bool
   let openStandaloneTodos: () -> Void
   let onInteractiveRegionsChanged: ([CGRect]) -> Void
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var panelVisible: Bool { session.selection != nil && preferences.value.showHud }
 
@@ -36,36 +37,51 @@ struct ImmersiveCanvasView: View {
                  width: session.selection == .todo ? todoWidth : min(session.selection == .audio ? 520 : 400, available.width),
                  height: session.selection == .todo ? todoHeight : min(session.selection == .audio ? 760 : 660, available.height))
       ZStack(alignment: .topLeading) {
-        if session.selection == .space {
-          NativeSpaceCanvas(store: session.space, preferences: preferences)
-            .frame(width: spaceCanvas.width, height: spaceCanvas.height)
-            .background(.regularMaterial)
-            .clipShape(RoundedRectangle(cornerRadius: 16))
-            .offset(x: spaceCanvas.minX, y: spaceCanvas.minY)
-            .shadow(radius: 12)
-        }
-        if panelVisible {
-          VStack(spacing: 0) {
-            HStack {
-              Label(session.pageTitle, systemImage: session.selection?.symbol ?? "square.grid.2x2")
-                .font(.headline)
-              Spacer()
-              Button("关闭面板", systemImage: "xmark") { session.selection = nil }
-                .labelStyle(.iconOnly).buttonStyle(.borderless)
-            }
-            .padding(14)
-            Divider()
-            ImmersiveNativePanel(session: session, preferences: preferences, workspace: workspace, todos: todos, commands: commands,
-                                 monitor: monitor, weather: weather, audio: audio, maps: maps, camera: camera,
-                                 openStandaloneTodos: openStandaloneTodos)
-              .scrollContentBackground(.hidden)
+        ZStack(alignment: .topLeading) {
+          if session.selection == .space {
+            NativeSpaceCanvas(store: session.space, preferences: preferences)
+              .frame(width: spaceCanvas.width, height: spaceCanvas.height)
+              .background(.regularMaterial)
+              .clipShape(RoundedRectangle(cornerRadius: 16))
+              .offset(x: spaceCanvas.minX, y: spaceCanvas.minY)
+              .shadow(radius: 12)
+              .transition(reduceMotion ? .identity : .opacity)
           }
-          .background { ActiveBackdropView().opacity(preferences.value.opacity / 100) }
-          .clipShape(RoundedRectangle(cornerRadius: 16))
-          .frame(width: panel.width, height: panel.height)
-          .offset(x: panel.minX, y: panel.minY)
-          .shadow(radius: 12)
         }
+        .animation(reduceMotion || session.selection != .space ? nil : .easeOut(duration: AugmaMotion.duration),
+                   value: session.selection == .space)
+
+        ZStack(alignment: .topLeading) {
+          if panelVisible {
+            VStack(spacing: 0) {
+              HStack {
+                Label(session.pageTitle, systemImage: session.selection?.symbol ?? "square.grid.2x2")
+                  .font(.headline)
+                  .id(session.routeID)
+                  .transition(reduceMotion ? .identity : .opacity)
+                Spacer()
+                Button("关闭面板", systemImage: "xmark") { session.selection = nil }
+                  .labelStyle(.iconOnly).buttonStyle(.borderless)
+              }
+              .animation(reduceMotion ? nil : .easeOut(duration: AugmaMotion.duration), value: session.routeID)
+              .padding(14)
+              Divider()
+              ImmersiveNativePanel(session: session, preferences: preferences, workspace: workspace, todos: todos, commands: commands,
+                                   monitor: monitor, weather: weather, audio: audio, maps: maps, camera: camera,
+                                   openStandaloneTodos: openStandaloneTodos)
+                .scrollContentBackground(.hidden)
+            }
+            .background { ActiveBackdropView().opacity(preferences.value.opacity / 100) }
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .frame(width: panel.width, height: panel.height)
+            .offset(x: panel.minX, y: panel.minY)
+            .shadow(radius: 12)
+            .transition(reduceMotion ? .identity : .opacity)
+          }
+        }
+        .animation(reduceMotion || !panelVisible ? nil : .easeOut(duration: AugmaMotion.duration),
+                   value: panelVisible)
+
         if playsLinkStart {
           LinkStartOverlay().frame(width: geometry.size.width, height: geometry.size.height)
         }
@@ -99,8 +115,29 @@ private struct ImmersiveNativePanel: View {
   let maps: NativeMapStore
   let camera: NativeCameraStore
   let openStandaloneTodos: () -> Void
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
+    if session.selection == .plugin {
+      AugmaPluginPanel(plugins: session.plugins, id: session.activePluginID, showLink: session.showPlugins)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .id(session.routeID)
+    } else if session.selection == .camera {
+      NativeCameraView(store: camera)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    } else {
+      ZStack {
+        panelContent
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .id(session.routeID)
+          .transition(reduceMotion ? .identity : .opacity)
+      }
+      .animation(reduceMotion ? nil : .easeOut(duration: AugmaMotion.duration), value: session.routeID)
+    }
+  }
+
+  @ViewBuilder
+  private var panelContent: some View {
     switch session.selection {
     case .notes: QuickNotesView(store: workspace, commands: commands)
     case .todo: TodoCompactPanelView(store: todos, onOpenStandalone: openStandaloneTodos)
@@ -110,19 +147,17 @@ private struct ImmersiveNativePanel: View {
     case .market: ApplicationMarketView(store: session.market, dock: session.dock, plugins: session.plugins, select: {
       session.selection = $0; preferences.value.showHud = true
     }, openPlugin: session.openPlugin)
-    case .plugin: AugmaPluginPanel(plugins: session.plugins, id: session.activePluginID, showLink: session.showPlugins)
     case .library: ApplicationLibraryPage(store: session.market.library, dock: session.dock)
     case .weather: NativeLiveWeatherView(store: weather)
     case .audio: NativeAudioView(store: audio)
     case .navigation: NativeMapView(store: maps)
-    case .camera: NativeCameraView(store: camera)
     case .space: NativeSpaceControlsView(store: session.space, preferences: preferences)
     case .settings: NativeScenePreferencesView(store: preferences)
     case .notifications: NativeNotificationsView(store: session.notifications)
     case .commands: NativeCommandView(store: session.assistant, commands: commands)
     case .device: NativeDeviceView(store: session.device, space: session.space, camera: camera, preferences: preferences)
     case .browser: NativeBrowserView(store: session.browser, presentation: .immersive)
-    case nil: EmptyView()
+    case .plugin, .camera, nil: EmptyView()
     }
   }
 }

@@ -24,6 +24,7 @@ private final class CommandPalettePanel: NSPanel {
 final class CommandPaletteController: NSObject, NSWindowDelegate {
   private let commands: WorkspaceCommands
   private let store: WorkspaceStore
+  private let preferences: NativePreferencesStore
   private lazy var presentation = CommandPalettePresentation(
     prepareExpansion: { [weak self] in self?.resize(expanded: true) },
     finishCollapse: { [weak self] in self?.resize(expanded: false) }
@@ -34,9 +35,10 @@ final class CommandPaletteController: NSObject, NSWindowDelegate {
   private var previousApplication: NSRunningApplication?
   private var revision = 0
 
-  init(commands: WorkspaceCommands, store: WorkspaceStore) {
+  init(commands: WorkspaceCommands, store: WorkspaceStore, preferences: NativePreferencesStore) {
     self.commands = commands
     self.store = store
+    self.preferences = preferences
   }
 
   func show(voice: Bool = false, speechMode: WorkspaceCommands.SpeechMode = .command,
@@ -68,7 +70,7 @@ final class CommandPaletteController: NSObject, NSWindowDelegate {
                          y: available.maxY - size.height - min(100, max(0, available.height - size.height) / 3))
     panel.setFrame(NSRect(x: origin.x, y: origin.y + size.height - 120, width: size.width, height: 120), display: false)
     let hosting = NSHostingView(rootView: CommandPaletteRoot(
-      commands: commands, store: store, presentation: presentation, size: size,
+      commands: commands, store: store, preferences: preferences, presentation: presentation, size: size,
       dismiss: { [weak self] in self?.dismiss() }
     ).appLocalized(windowTitle: "快捷指令"))
     hosting.sizingOptions = []
@@ -155,6 +157,7 @@ final class CommandPaletteController: NSObject, NSWindowDelegate {
 private struct CommandPaletteRoot: View {
   let commands: WorkspaceCommands
   let store: WorkspaceStore
+  @ObservedObject var preferences: NativePreferencesStore
   @ObservedObject var presentation: CommandPalettePresentation
   let size: NSSize
   let dismiss: () -> Void
@@ -181,6 +184,6 @@ private struct CommandPaletteRoot: View {
     .padding(20)
     .frame(width: size.width)
     .frame(maxHeight: .infinity, alignment: .top)
-    .tint(.augmaAccent)
+    .modifier(NativeAccentTintModifier(preferences: preferences))
   }
 }

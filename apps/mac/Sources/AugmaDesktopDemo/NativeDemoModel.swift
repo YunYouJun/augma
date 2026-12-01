@@ -88,6 +88,15 @@ final class NativeDemoModel: ObservableObject {
     }.store(in: &observers)
   }
 
+  struct RouteID: Hashable {
+    let selection: DemoModule?
+    let pluginID: String?
+  }
+
+  var routeID: RouteID {
+    RouteID(selection: selection, pluginID: selection == .plugin ? activePluginID : nil)
+  }
+
   var pageTitle: String {
     if selection == .plugin, let id = activePluginID { return plugins.installation(id)?.manifest.displayName ?? String(appLocalized: "插件") }
     return selection?.title ?? ""

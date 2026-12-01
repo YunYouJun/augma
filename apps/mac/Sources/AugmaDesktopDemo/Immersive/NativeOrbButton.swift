@@ -16,6 +16,9 @@ struct NativeOrbButton: View {
   var diameter: CGFloat = 44
   let identifier: String
   let action: () -> Void
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var hovering = false
+  @State private var bounceCount = 0
 
   @ViewBuilder
   var body: some View {
@@ -28,7 +31,8 @@ struct NativeOrbButton: View {
 
   private var button: some View {
     Button(action: action) {
-      NativeOrbLabel(symbol: symbol, tint: tint, selected: selected, diameter: diameter)
+      NativeOrbLabel(symbol: symbol, tint: tint, selected: selected,
+                     hovered: hovering, bounceTrigger: bounceCount, diameter: diameter)
         .overlay {
           if let applicationIcon {
             Image(nsImage: applicationIcon).resizable().scaledToFit()
@@ -48,7 +52,12 @@ struct NativeOrbButton: View {
           }
         }
     }
-    .buttonStyle(NativeOrbButtonStyle())
+    .buttonStyle(NativeOrbButtonStyle(hovering: hovering))
+    .onHover { hovering = $0 }
+    .onDisappear { hovering = false }
+    .onChange(of: selected) { _, isSelected in
+      if isSelected && !reduceMotion && applicationIcon == nil { bounceCount += 1 }
+    }
     .accessibilityLabel(title)
     .accessibilityValue(badge > 0 ? (badgeAccessibilityLabel ?? String(format: String(appLocalized: "%lld 条未读通知"), badge)) : selected ? String(appLocalized: "已选中") : "")
     .accessibilityIdentifier(identifier)
@@ -56,11 +65,19 @@ struct NativeOrbButton: View {
 }
 
 private struct NativeOrbButtonStyle: ButtonStyle {
+  var hovering: Bool
   @Environment(\.isEnabled) private var enabled
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   func makeBody(configuration: Configuration) -> some View {
+    let scale: CGFloat = if !enabled { 1 }
+      else if configuration.isPressed { reduceMotion ? 1 : 0.92 }
+      else if hovering { reduceMotion ? 1 : 1.05 }
+      else { 1 }
     configuration.label
-      .opacity(enabled ? (configuration.isPressed ? 0.65 : 1) : 0.35)
-      .scaleEffect(configuration.isPressed ? 0.94 : 1)
+      .opacity(enabled ? (configuration.isPressed ? 0.72 : 1) : 0.35)
+      .scaleEffect(scale)
+      .animation(reduceMotion ? nil : .spring(response: 0.2, dampingFraction: 0.72), value: configuration.isPressed)
+      .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
   }
 }

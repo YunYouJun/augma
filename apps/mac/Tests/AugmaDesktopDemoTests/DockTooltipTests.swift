@@ -87,6 +87,22 @@ final class DockTooltipTests: XCTestCase {
     XCTAssertTrue(tooltip(in: window) === panel)
   }
 
+  func testTooltipShapeDrawsPointerWithinBoundsAndClampsExtremeOffsets() {
+    let narrowRect = CGRect(x: 0, y: 0, width: 64, height: 35)
+    let narrowBounds = DockTooltipShape(tipOffset: 0).path(in: narrowRect).boundingRect
+    XCTAssertGreaterThanOrEqual(narrowBounds.minX, -0.1)
+    XCTAssertLessThanOrEqual(narrowBounds.maxX, 64.1)
+    XCTAssertGreaterThanOrEqual(narrowBounds.maxY, 34)
+
+    let wideRect = CGRect(x: 0, y: 0, width: 120, height: 35)
+    for offset in [-500.0, 500.0] {
+      let bounds = DockTooltipShape(tipOffset: offset).path(in: wideRect).boundingRect
+      XCTAssertGreaterThanOrEqual(bounds.minX, -0.1)
+      XCTAssertLessThanOrEqual(bounds.maxX, 120.1)
+      XCTAssertGreaterThanOrEqual(bounds.maxY, 34)
+    }
+  }
+
   @MainActor
   func testGlassTooltipFitsScreenEdgesAndPreservesItsShadow() async throws {
     guard let directory = ProcessInfo.processInfo.environment["AUGMA_RENDER_DOCK_DIR"],

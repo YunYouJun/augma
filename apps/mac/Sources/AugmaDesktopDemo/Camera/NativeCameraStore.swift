@@ -195,8 +195,7 @@ final class NativeCameraStore: ObservableObject {
       hideTask?.cancel()
       hideTask = nil
     } else {
-      consumers.remove(id)
-      guard consumers.isEmpty else { return }
+      guard consumers.remove(id) != nil, consumers.isEmpty else { return }
       hideTask?.cancel()
       hideTask = Task { [weak self] in
         guard let self else { return }
