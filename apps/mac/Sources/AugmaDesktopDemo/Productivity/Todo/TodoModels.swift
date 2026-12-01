@@ -126,7 +126,6 @@ struct TodoListGroup: Codable, Equatable, Identifiable, Sendable {
     .object([
       "id": .string(id),
       "name": .string(name),
-      "order": .number(Decimal(order)),
     ])
   }
 }
@@ -296,11 +295,12 @@ struct TodoGroupConfigPlan: Equatable, Sendable {
   let matchedListCount: Int
   let movedListCount: Int
   let updatedListCount: Int
+  let hasOrderChange: Bool
   let missingListTitles: [String]
   let groupSummaries: [GroupSummary]
   let ungroupedMatchedTitles: [String]
 
-  var hasChanges: Bool { newGroupCount > 0 || updatedListCount > 0 }
+  var hasChanges: Bool { newGroupCount > 0 || updatedListCount > 0 || hasOrderChange }
 }
 
 struct TodoGroupConfigApplyResult: Equatable, Sendable {

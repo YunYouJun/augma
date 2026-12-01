@@ -1147,6 +1147,7 @@ final class TodoEngineTests: XCTestCase {
     actor MockCloudServer {
       private var storage: [UUID: YunleTodoRecord] = [:]
       private(set) var mutationCount = 0
+      private(set) var rejectedUnsupportedSchema = false
 
       func handle(_ request: URLRequest) throws -> (Data, URLResponse) {
         let uid = request.value(forHTTPHeaderField: "Authorization")?
@@ -1155,6 +1156,16 @@ final class TodoEngineTests: XCTestCase {
         if request.httpMethod == "POST" {
           mutationCount += 1
           let mutation = try JSONDecoder().decode(YunleTodoMutation.self, from: request.httpBody ?? Data())
+          if mutation.kind == .list, let value = mutation.value {
+            if value["sortOrder"] != nil || value["group"]?.fields?["order"] != nil {
+              rejectedUnsupportedSchema = true
+              let response = HTTPURLResponse(
+                url: url, statusCode: 400, httpVersion: nil,
+                headerFields: ["Yunle-Todo-Subject": uid]
+              )!
+              return (Data(#"{"message":"Invalid todo sync data","statusCode":400}"#.utf8), response)
+            }
+          }
           let nextVersion = (storage[mutation.id]?.version ?? 0) + 1
           let stored = YunleTodoRecord(
             id: mutation.id,
@@ -1239,38 +1250,29 @@ final class TodoEngineTests: XCTestCase {
     let l4 = deviceA.createList(title: "Delta")!
     _ = await deviceA.waitForQueueDrain()
 
-    // Reorder groups: Life (0), Work (1)
+    // Reorder groups & intra-group lists locally (no unsupported cloud mutations)
+    let beforeLocalReorders = await server.mutationCount
     deviceA.moveGroup(g2.id, toTargetGroup: g1.id)
-    _ = await deviceA.waitForQueueDrain()
-    XCTAssertEqual(deviceA.listGroups.map(\.name), ["Life", "Work"])
-    XCTAssertEqual(deviceA.records[l3]?.listGroupOrder, 0)
-    XCTAssertEqual(deviceA.records[l1]?.listGroupOrder, 1)
-
-    // First list reorder initializes spaced sortOrder values
     deviceA.moveList(l2, toTargetList: l1)
     _ = await deviceA.waitForQueueDrain()
-    XCTAssertNotNil(deviceA.records[l1]?.listSortOrder)
-    XCTAssertNotNil(deviceA.records[l2]?.listSortOrder)
+    let afterLocalReorders = await server.mutationCount
+    XCTAssertEqual(afterLocalReorders, beforeLocalReorders)
+    XCTAssertEqual(deviceA.listGroups.map(\.name), ["Life", "Work"])
+    XCTAssertEqual(deviceA.lists.filter { $0.listGroupInfo?.id == g1.id }.map(\.id), [l2, l1])
 
-    // Steady-state cross-group drag (l4 onto l1) sends only 1 list mutation
-    let beforeSteadyDrag = await server.mutationCount
+    // Cross-group drag (l4 onto l1) sends 1 valid group mutation
+    let beforeCrossDrag = await server.mutationCount
     deviceA.moveList(l4, toTargetList: l1)
     _ = await deviceA.waitForQueueDrain()
-    let afterSteadyDrag = await server.mutationCount
-    XCTAssertEqual(afterSteadyDrag - beforeSteadyDrag, 1)
+    let afterCrossDrag = await server.mutationCount
+    XCTAssertEqual(afterCrossDrag - beforeCrossDrag, 1)
     XCTAssertEqual(deviceA.records[l4]?.listGroupInfo?.id, g1.id)
+    XCTAssertEqual(deviceA.lists.filter { $0.listGroupInfo?.id == g1.id }.map(\.id), [l2, l4, l1])
 
-    // Creating a new list assigns tail sortOrder
-    let tailList = deviceA.createList(title: "Zebra")!
-    _ = await deviceA.waitForQueueDrain()
-    let tailSort = try XCTUnwrap(deviceA.records[tailList]?.listSortOrder)
-    let l1Sort = try XCTUnwrap(deviceA.records[l1]?.listSortOrder)
-    XCTAssertGreaterThan(tailSort, l1Sort)
+    let rejected = await server.rejectedUnsupportedSchema
+    XCTAssertFalse(rejected)
 
-    let expectedGroupOrder = deviceA.listGroups.map(\.id)
-    let expectedListOrder = deviceA.lists.map(\.id)
-
-    // Fresh Device B syncs from cloud and reconstructs identical group & list orders
+    // Fresh Device B syncs from cloud and reconstructs groups and group memberships
     let deviceB = YunleTodoStore(
       defaults: defaultsB,
       vault: LocalVault(account: account),
@@ -1281,8 +1283,12 @@ final class TodoEngineTests: XCTestCase {
     deviceB.restore()
     let syncedB = await deviceB.sync()
     XCTAssertTrue(syncedB)
-    XCTAssertEqual(deviceB.listGroups.map(\.id), expectedGroupOrder)
-    XCTAssertEqual(deviceB.lists.map(\.id), expectedListOrder)
+    XCTAssertEqual(Set(deviceB.listGroups.map(\.id)), Set([g1.id, g2.id]))
+    XCTAssertEqual(
+      Set(deviceB.lists.filter { $0.listGroupInfo?.id == g1.id }.map(\.id)),
+      Set([l1, l2, l4])
+    )
+    XCTAssertEqual(deviceB.lists.filter { $0.listGroupInfo?.id == g2.id }.map(\.id), [l3])
   }
 
   @MainActor
@@ -1373,11 +1379,10 @@ final class TodoEngineTests: XCTestCase {
       .map(\.title)
     XCTAssertEqual(wechatMemberTitles, ["微信", "红包封面", "未创建清单"])
 
-    let sorts = store.lists
-      .filter { $0.listGroupInfo?.id == wechatGroup.id }
-      .compactMap(\.listSortOrder)
-    XCTAssertEqual(sorts.count, 3)
-    XCTAssertTrue(sorts[0] < sorts[1] && sorts[1] < sorts[2])
+    for list in store.lists {
+      XCTAssertNil(list.listSortOrder)
+      XCTAssertNil(list.listGroupOrder)
+    }
   }
 
   private func makeTestPNG(width: Int, height: Int) -> Data {

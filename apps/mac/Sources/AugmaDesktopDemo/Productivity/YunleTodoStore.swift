@@ -1313,9 +1313,6 @@ final class YunleTodoStore: ObservableObject {
     if let groupID, let group = listGroups.first(where: { $0.id == groupID }) {
       fields["group"] = group.groupJSON
     }
-    if let tailOrder = nextTailListSortOrder() {
-      fields["sortOrder"] = cleanSortDecimal(tailOrder)
-    }
     if let colorKey, !colorKey.isEmpty, colorKey != TodoListColorPreset.orange.rawValue {
       fields["colorKey"] = .string(colorKey)
     }
@@ -1376,11 +1373,9 @@ final class YunleTodoStore: ObservableObject {
 
   func assignList(_ listID: UUID, toGroup groupID: String?, appendToGroupEnd: Bool = true) {
     guard let list = records[listID], list.kind == .list else { return }
-    var sortPatches: [UUID: Double] = [:]
-    let hasCloudSort = cachedLists.contains(where: { $0.listSortOrder != nil })
     if appendToGroupEnd,
        let uid = account?.uid,
-       !listOrder.isEmpty || hasCloudSort,
+       !listOrder.isEmpty,
        list.listGroupInfo?.id != groupID {
       var ordered = cachedLists.map(\.id)
       ordered.removeAll { $0 == listID }
@@ -1392,32 +1387,16 @@ final class YunleTodoStore: ObservableObject {
       }
       listOrder = ordered
       saveListOrder(uid)
-      if hasCloudSort {
-        sortPatches = computeListSortOrderPatches(orderedIDs: ordered, movedID: listID)
-      }
     }
-
-    var primaryPatch: [String: TodoPatchValue] = [:]
     if let groupID, let group = listGroups.first(where: { $0.id == groupID }) {
-      primaryPatch["group"] = .set(group.groupJSON)
-    } else {
-      primaryPatch["group"] = .remove
-    }
-    if let targetSort = sortPatches[listID] {
-      primaryPatch["sortOrder"] = .set(cleanSortDecimal(targetSort))
-    }
-
-    var ops: [TodoQueuedMutation] = [
-      TodoQueuedMutation(recordID: listID, kind: .list, operation: .patch(primaryPatch))
-    ]
-    for (otherID, targetSort) in sortPatches where otherID != listID {
-      ops.append(TodoQueuedMutation(
-        recordID: otherID,
+      _ = enqueue([TodoQueuedMutation(
+        recordID: listID,
         kind: .list,
-        operation: .patch(["sortOrder": .set(cleanSortDecimal(targetSort))])
-      ))
+        operation: .patch(["group": .set(group.groupJSON)])
+      )])
+    } else {
+      _ = enqueue([TodoQueuedMutation(recordID: listID, kind: .list, operation: .patch(["group": .remove]))])
     }
-    _ = enqueue(ops)
   }
 
   func moveGroup(_ draggedGroupID: String, toTargetGroup targetGroupID: String) {
@@ -1433,18 +1412,6 @@ final class YunleTodoStore: ObservableObject {
     }
     listGroups = updated
     saveGroups(uid)
-
-    var ops: [TodoQueuedMutation] = []
-    for group in updated {
-      for list in cachedLists where list.listGroupInfo?.id == group.id && list.listGroupOrder != group.order {
-        ops.append(TodoQueuedMutation(
-          recordID: list.id,
-          kind: .list,
-          operation: .patch(["group": .set(group.groupJSON)])
-        ))
-      }
-    }
-    if !ops.isEmpty { _ = enqueue(ops) }
   }
 
   func moveList(_ draggedID: UUID, toTargetList targetID: UUID) {
@@ -1466,33 +1433,8 @@ final class YunleTodoStore: ObservableObject {
     }
     listOrder = ordered
     saveListOrder(uid)
-
-    let sortPatches = computeListSortOrderPatches(orderedIDs: ordered, movedID: draggedID)
-    var ops: [TodoQueuedMutation] = []
-
-    var draggedPatch: [String: TodoPatchValue] = [:]
     if !sameContainer {
-      if let targetGroupID, let group = listGroups.first(where: { $0.id == targetGroupID }) {
-        draggedPatch["group"] = .set(group.groupJSON)
-      } else {
-        draggedPatch["group"] = .remove
-      }
-    }
-    if let targetSort = sortPatches[draggedID] {
-      draggedPatch["sortOrder"] = .set(cleanSortDecimal(targetSort))
-    }
-    if !draggedPatch.isEmpty {
-      ops.append(TodoQueuedMutation(recordID: draggedID, kind: .list, operation: .patch(draggedPatch)))
-    }
-    for (otherID, targetSort) in sortPatches where otherID != draggedID {
-      ops.append(TodoQueuedMutation(
-        recordID: otherID,
-        kind: .list,
-        operation: .patch(["sortOrder": .set(cleanSortDecimal(targetSort))])
-      ))
-    }
-    if !ops.isEmpty {
-      _ = enqueue(ops)
+      assignList(draggedID, toGroup: targetGroupID, appendToGroupEnd: false)
     } else {
       objectWillChange.send()
       rebuildDerivedCaches()
@@ -1510,85 +1452,12 @@ final class YunleTodoStore: ObservableObject {
     ordered.append(listID)
     listOrder = ordered
     saveListOrder(uid)
-
-    let sortPatches = computeListSortOrderPatches(orderedIDs: ordered, movedID: listID)
-    var ops: [TodoQueuedMutation] = []
-    var primaryPatch: [String: TodoPatchValue] = [:]
     if wasGrouped {
-      primaryPatch["group"] = .remove
-    }
-    if let targetSort = sortPatches[listID] {
-      primaryPatch["sortOrder"] = .set(cleanSortDecimal(targetSort))
-    }
-    if !primaryPatch.isEmpty {
-      ops.append(TodoQueuedMutation(recordID: listID, kind: .list, operation: .patch(primaryPatch)))
-    }
-    for (otherID, targetSort) in sortPatches where otherID != listID {
-      ops.append(TodoQueuedMutation(
-        recordID: otherID,
-        kind: .list,
-        operation: .patch(["sortOrder": .set(cleanSortDecimal(targetSort))])
-      ))
-    }
-    if !ops.isEmpty {
-      _ = enqueue(ops)
+      assignList(listID, toGroup: nil, appendToGroupEnd: false)
     } else {
       objectWillChange.send()
       rebuildDerivedCaches()
     }
-  }
-
-  private func nextTailListSortOrder() -> Double? {
-    guard let maxOrder = cachedLists.compactMap(\.listSortOrder).max() else { return nil }
-    return maxOrder + 1000.0
-  }
-
-  private func cleanSortDecimal(_ value: Double) -> TodoJSON {
-    let rounded = (value * 10_000.0).rounded() / 10_000.0
-    if rounded.rounded() == rounded, abs(rounded) < 9e15 {
-      return .number(Decimal(Int64(rounded)))
-    }
-    let formatted = String(format: "%.4f", locale: Locale(identifier: "en_US_POSIX"), rounded)
-      .replacingOccurrences(of: #"0+$"#, with: "", options: .regularExpression)
-      .replacingOccurrences(of: #"\.$"#, with: "", options: .regularExpression)
-    return .number(Decimal(string: formatted, locale: Locale(identifier: "en_US_POSIX")) ?? Decimal(rounded))
-  }
-
-  private func computeListSortOrderPatches(orderedIDs: [UUID], movedID: UUID) -> [UUID: Double] {
-    guard let movedIdx = orderedIDs.firstIndex(of: movedID) else { return [:] }
-    let othersHaveIncreasingOrders: Bool = {
-      var prev = -Double.infinity
-      for id in orderedIDs where id != movedID {
-        guard let order = records[id]?.listSortOrder, order > prev else { return false }
-        prev = order
-      }
-      return !orderedIDs.isEmpty
-    }()
-    if othersHaveIncreasingOrders {
-      let prevOrder = movedIdx > 0 ? records[orderedIDs[movedIdx - 1]]?.listSortOrder : nil
-      let nextOrder = movedIdx + 1 < orderedIDs.count ? records[orderedIDs[movedIdx + 1]]?.listSortOrder : nil
-      switch (prevOrder, nextOrder) {
-      case (nil, let n?):
-        return [movedID: n - 1000.0]
-      case (let p?, nil):
-        return [movedID: p + 1000.0]
-      case (let p?, let n?) where n - p >= 0.01:
-        let mid = ((p + n) / 2.0 * 10_000.0).rounded() / 10_000.0
-        if mid > p && mid < n {
-          return [movedID: mid]
-        }
-      default:
-        break
-      }
-    }
-    var patches: [UUID: Double] = [:]
-    for (idx, id) in orderedIDs.enumerated() {
-      let target = Double(idx + 1) * 1000.0
-      if records[id]?.listSortOrder != target {
-        patches[id] = target
-      }
-    }
-    return patches
   }
 
   private func loadListOrder(_ uid: String) {
@@ -1892,22 +1761,15 @@ final class YunleTodoStore: ObservableObject {
 
   private func listPatchForGroupConfig(existing: YunleTodoRecord,
                                         targetGroup: TodoListGroup?,
-                                        targetSortOrder: Double,
                                         entry: TodoGroupConfiguration.ListEntry?) -> [String: TodoPatchValue] {
     var patch: [String: TodoPatchValue] = [:]
     if let targetGroup {
       let currentInfo = existing.listGroupInfo
-      if currentInfo?.id != targetGroup.id
-          || currentInfo?.name != targetGroup.name
-          || existing.listGroupOrder != targetGroup.order {
+      if currentInfo?.id != targetGroup.id || currentInfo?.name != targetGroup.name {
         patch["group"] = .set(targetGroup.groupJSON)
       }
     } else if existing.listGroupInfo != nil {
       patch["group"] = .remove
-    }
-
-    if existing.listSortOrder != targetSortOrder {
-      patch["sortOrder"] = .set(cleanSortDecimal(targetSortOrder))
     }
 
     if let rawColor = entry?.colorKey, let preset = TodoListColorPreset(rawValue: rawColor) {
@@ -1976,12 +1838,10 @@ final class YunleTodoStore: ObservableObject {
       plannedSequence.append((existing, keptGroup, nil))
     }
 
-    for (idx, item) in plannedSequence.enumerated() {
-      let targetSort = Double(idx + 1) * 1000.0
+    for item in plannedSequence {
       let patch = listPatchForGroupConfig(
         existing: item.existing,
         targetGroup: item.targetGroup,
-        targetSortOrder: targetSort,
         entry: item.entry
       )
       if !patch.isEmpty {
@@ -1989,11 +1849,15 @@ final class YunleTodoStore: ObservableObject {
       }
     }
 
+    let hasOrderChange = resolved.allGroups.map(\.id) != listGroups.map(\.id)
+      || plannedSequence.map(\.existing.id) != lists.map(\.id)
+
     return TodoGroupConfigPlan(
       newGroupCount: newGroupCount,
       matchedListCount: matchedListCount,
       movedListCount: movedListCount,
       updatedListCount: updatedListCount,
+      hasOrderChange: hasOrderChange,
       missingListTitles: missingListTitles,
       groupSummaries: groupSummaries,
       ungroupedMatchedTitles: resolved.ungroupedEntries.compactMap { $0.existing?.title }
@@ -2058,15 +1922,13 @@ final class YunleTodoStore: ObservableObject {
     var createdLists = 0
     var updatedLists = 0
 
-    for (idx, item) in sequence.enumerated() {
-      let targetSort = Double(idx + 1) * 1000.0
+    for item in sequence {
       switch item {
       case .existing(let existing, let targetGroup, let entry):
         finalOrderedIDs.append(existing.id)
         let patch = listPatchForGroupConfig(
           existing: existing,
           targetGroup: targetGroup,
-          targetSortOrder: targetSort,
           entry: entry
         )
         if !patch.isEmpty {
@@ -2078,7 +1940,6 @@ final class YunleTodoStore: ObservableObject {
         finalOrderedIDs.append(newID)
         var fields: [String: TodoJSON] = [
           "title": .string(String(entry.title.prefix(256))),
-          "sortOrder": cleanSortDecimal(targetSort),
         ]
         if let targetGroup {
           fields["group"] = targetGroup.groupJSON

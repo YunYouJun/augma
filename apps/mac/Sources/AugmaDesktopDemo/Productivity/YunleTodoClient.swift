@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 indirect enum TodoJSON: Codable, Equatable, Sendable {
   case null, bool(Bool), number(Decimal), string(String), array([TodoJSON]), object([String: TodoJSON])
@@ -101,6 +102,7 @@ struct YunleTodoError: LocalizedError, Sendable {
 }
 
 struct YunleTodoClient: Sendable {
+  private static let logger = Logger(subsystem: "cn.yunyoujun.augma.desktop-demo", category: "YunleTodoClient")
   private struct Failure: Decodable { let error: String? }
   #if AUGMA_TODO_DEVELOPMENT
   static let api = URL(string: "https://todo-api.yunle.localhost:3461")!
@@ -131,9 +133,15 @@ struct YunleTodoClient: Sendable {
 
   func mutate(_ mutation: YunleTodoMutation, access: String) async throws -> YunleTodoRecord {
     struct Reply: Decodable { let record: YunleTodoRecord }
-    let response: Reply = try await request(Self.api.appending(path: "v1/todos/mutations"), token: access,
-                                            data: JSONEncoder().encode(mutation))
-    return response.record
+    do {
+      let response: Reply = try await request(Self.api.appending(path: "v1/todos/mutations"), token: access,
+                                              data: JSONEncoder().encode(mutation))
+      return response.record
+    } catch let error as YunleTodoError {
+      let keys = mutation.value?.keys.sorted().joined(separator: ",") ?? "nil"
+      Self.logger.error("Mutation failed status=\(error.status) kind=\(mutation.kind.rawValue, privacy: .public) version=\(mutation.version) keys=[\(keys, privacy: .public)]")
+      throw error
+    }
   }
 
   private func request<T: Decodable>(_ url: URL, token: String, data: Data? = nil,
@@ -150,6 +158,8 @@ struct YunleTodoClient: Sendable {
     guard let status = (response as? HTTPURLResponse)?.statusCode else { throw YunleTodoError(status: 502, code: nil) }
     guard (200..<300).contains(status) else {
       let code = (try? JSONDecoder().decode(Failure.self, from: body))?.error
+      let snippet = String(decoding: body.prefix(256), as: UTF8.self)
+      Self.logger.error("HTTP \(status, privacy: .public) on \(url.path, privacy: .public): \(snippet, privacy: .public)")
       throw YunleTodoError(status: status, code: code)
     }
     if let expectedSubject, (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Yunle-Todo-Subject") != expectedSubject {
