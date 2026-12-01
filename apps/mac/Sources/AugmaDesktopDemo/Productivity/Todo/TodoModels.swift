@@ -121,6 +121,193 @@ struct TodoListGroup: Codable, Equatable, Identifiable, Sendable {
   var name: String
   var order: Int
   var isExpanded: Bool
+
+  var groupJSON: TodoJSON {
+    .object([
+      "id": .string(id),
+      "name": .string(name),
+      "order": .number(Decimal(order)),
+    ])
+  }
+}
+
+struct TodoGroupConfiguration: Codable, Equatable, Sendable {
+  static let currentVersion = 1
+  static let currentFormat = "augma/todo-group-config"
+
+  struct ListEntry: Codable, Equatable, Sendable {
+    var id: String?
+    var title: String
+    var colorKey: String?
+    var iconKey: String?
+
+    init(id: String? = nil, title: String, colorKey: String? = nil, iconKey: String? = nil) {
+      self.id = id
+      self.title = title
+      self.colorKey = colorKey
+      self.iconKey = iconKey
+    }
+
+    private enum CodingKeys: String, CodingKey {
+      case id, title, colorKey, iconKey
+    }
+
+    init(from decoder: Decoder) throws {
+      if let single = try? decoder.singleValueContainer(),
+         let rawTitle = try? single.decode(String.self) {
+        let clean = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else {
+          throw DecodingError.dataCorruptedError(in: single, debugDescription: "List title must not be empty")
+        }
+        self.id = nil
+        self.title = clean
+        self.colorKey = nil
+        self.iconKey = nil
+        return
+      }
+      let container = try decoder.container(keyedBy: CodingKeys.self)
+      self.id = try container.decodeIfPresent(String.self, forKey: .id)?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      let rawTitle = try container.decode(String.self, forKey: .title)
+      let clean = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !clean.isEmpty else {
+        throw DecodingError.dataCorruptedError(forKey: .title, in: container, debugDescription: "List title must not be empty")
+      }
+      self.title = clean
+      self.colorKey = try container.decodeIfPresent(String.self, forKey: .colorKey)?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      self.iconKey = try container.decodeIfPresent(String.self, forKey: .iconKey)?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func encode(to encoder: Encoder) throws {
+      var container = encoder.container(keyedBy: CodingKeys.self)
+      if let id, !id.isEmpty { try container.encode(id, forKey: .id) }
+      try container.encode(title, forKey: .title)
+      if let colorKey, !colorKey.isEmpty { try container.encode(colorKey, forKey: .colorKey) }
+      if let iconKey, !iconKey.isEmpty { try container.encode(iconKey, forKey: .iconKey) }
+    }
+  }
+
+  struct GroupEntry: Codable, Equatable, Sendable {
+    var id: String?
+    var name: String
+    var lists: [ListEntry]
+
+    init(id: String? = nil, name: String, lists: [ListEntry] = []) {
+      self.id = id
+      self.name = name
+      self.lists = lists
+    }
+
+    private enum CodingKeys: String, CodingKey {
+      case id, name, lists
+    }
+
+    init(from decoder: Decoder) throws {
+      let container = try decoder.container(keyedBy: CodingKeys.self)
+      self.id = try container.decodeIfPresent(String.self, forKey: .id)?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      let rawName = try container.decode(String.self, forKey: .name)
+      let clean = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !clean.isEmpty else {
+        throw DecodingError.dataCorruptedError(forKey: .name, in: container, debugDescription: "Group name must not be empty")
+      }
+      self.name = clean
+      self.lists = try container.decodeIfPresent([ListEntry].self, forKey: .lists) ?? []
+    }
+  }
+
+  enum ConfigError: LocalizedError {
+    case invalidJSON
+    case unsupportedVersion
+    case unsupportedFormat
+
+    var errorDescription: String? {
+      switch self {
+      case .invalidJSON: String(appLocalized: "无法解析分组配置 JSON。")
+      case .unsupportedVersion: String(appLocalized: "不支持的分组配置版本。")
+      case .unsupportedFormat: String(appLocalized: "不支持的分组配置格式。")
+      }
+    }
+  }
+
+  var version: Int
+  var format: String
+  var exportedAt: String?
+  var groups: [GroupEntry]
+  var ungrouped: [ListEntry]
+
+  init(version: Int = currentVersion,
+       format: String = currentFormat,
+       exportedAt: String? = nil,
+       groups: [GroupEntry] = [],
+       ungrouped: [ListEntry] = []) {
+    self.version = version
+    self.format = format
+    self.exportedAt = exportedAt
+    self.groups = groups
+    self.ungrouped = ungrouped
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case version, format, exportedAt, groups, ungrouped
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.version = try container.decodeIfPresent(Int.self, forKey: .version) ?? Self.currentVersion
+    self.format = try container.decodeIfPresent(String.self, forKey: .format) ?? Self.currentFormat
+    self.exportedAt = try container.decodeIfPresent(String.self, forKey: .exportedAt)
+    self.groups = try container.decodeIfPresent([GroupEntry].self, forKey: .groups) ?? []
+    self.ungrouped = try container.decodeIfPresent([ListEntry].self, forKey: .ungrouped) ?? []
+  }
+
+  static func decode(from data: Data) throws -> TodoGroupConfiguration {
+    guard !data.isEmpty else { throw ConfigError.invalidJSON }
+    let config: TodoGroupConfiguration
+    do {
+      config = try JSONDecoder().decode(TodoGroupConfiguration.self, from: data)
+    } catch {
+      throw ConfigError.invalidJSON
+    }
+    guard config.version == currentVersion else { throw ConfigError.unsupportedVersion }
+    guard config.format == currentFormat else { throw ConfigError.unsupportedFormat }
+    return config
+  }
+
+  func encodedPrettyJSON() throws -> String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+    return String(decoding: try encoder.encode(self), as: UTF8.self)
+  }
+}
+
+struct TodoGroupConfigPlan: Equatable, Sendable {
+  struct GroupSummary: Equatable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    let isNew: Bool
+    let matchedListTitles: [String]
+    let missingListTitles: [String]
+  }
+
+  let newGroupCount: Int
+  let matchedListCount: Int
+  let movedListCount: Int
+  let updatedListCount: Int
+  let missingListTitles: [String]
+  let groupSummaries: [GroupSummary]
+  let ungroupedMatchedTitles: [String]
+
+  var hasChanges: Bool { newGroupCount > 0 || updatedListCount > 0 }
+}
+
+struct TodoGroupConfigApplyResult: Equatable, Sendable {
+  let createdGroups: Int
+  let createdLists: Int
+  let updatedLists: Int
+  let skippedMissingLists: Int
 }
 
 enum TodoDragPayload: Equatable, Sendable {
@@ -1053,6 +1240,12 @@ extension TodoJSON {
     }
     return nil
   }
+  var doubleValue: Double? {
+    if case .number(let decimal) = self {
+      return NSDecimalNumber(decimal: decimal).doubleValue
+    }
+    return nil
+  }
 }
 
 extension YunleTodoRecord {
@@ -1145,6 +1338,16 @@ extension YunleTodoRecord {
           let id = group["id"]?.text, !id.isEmpty,
           let name = group["name"]?.text, !name.isEmpty else { return nil }
     return (id, name)
+  }
+
+  var listGroupOrder: Int? {
+    guard kind == .list else { return nil }
+    return value?["group"]?.fields?["order"]?.intValue
+  }
+
+  var listSortOrder: Double? {
+    guard kind == .list else { return nil }
+    return value?["sortOrder"]?.doubleValue
   }
 
   var listColorKey: String? {

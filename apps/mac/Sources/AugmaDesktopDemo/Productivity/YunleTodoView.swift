@@ -23,6 +23,8 @@ struct YunleTodoView: View {
 
   @State private var showingSuggestions = false
   @State private var choosingBackup = false
+  @State private var importingGroupConfig = false
+  @State private var configExportError: String?
   @State private var listSheet: TodoListSheetTarget?
   @State private var deletingRecord: YunleTodoRecord?
   @State private var lightbox: TodoLightboxPresentation?
@@ -105,6 +107,9 @@ struct YunleTodoView: View {
     .sheet(item: $listSheet) { target in
       TodoNamePromptSheet(target: target, store: store)
     }
+    .sheet(isPresented: $importingGroupConfig) {
+      TodoGroupConfigImportSheet(store: store)
+    }
     .sheet(item: $lightbox) { presentation in
       TodoImageLightboxView(
         presentation: presentation,
@@ -149,6 +154,11 @@ struct YunleTodoView: View {
       Button("好", role: .cancel) { attachmentError = nil }
     } message: {
       Text(attachmentError ?? "")
+    }
+    .alert("无法导出分组配置", isPresented: Binding(get: { configExportError != nil }, set: { if !$0 { configExportError = nil } })) {
+      Button("好", role: .cancel) { configExportError = nil }
+    } message: {
+      Text(configExportError ?? "")
     }
   }
 
@@ -462,6 +472,10 @@ struct YunleTodoView: View {
         Divider()
         Button("关联迁移附件…") { choosingBackup = true }
           .disabled(store.working)
+        Button("导出分组配置…") { exportGroupConfiguration() }
+          .disabled(store.working)
+        Button("导入分组配置…") { importingGroupConfig = true }
+          .disabled(store.working)
         Button("开启待办到点通知") {
           Task { await store.reminders.requestPermission() }
         }
@@ -581,6 +595,19 @@ struct YunleTodoView: View {
       try data.write(to: url, options: .atomic)
     } catch {
       attachmentError = error.localizedDescription
+    }
+  }
+
+  private func exportGroupConfiguration() {
+    do {
+      let json = try store.exportGroupConfiguration().encodedPrettyJSON()
+      let panel = NSSavePanel()
+      panel.nameFieldStringValue = "augma-todo-groups.json"
+      panel.allowedContentTypes = [.json]
+      guard panel.runModal() == .OK, let url = panel.url else { return }
+      try Data(json.utf8).write(to: url, options: .atomic)
+    } catch {
+      configExportError = error.localizedDescription
     }
   }
 }
@@ -838,6 +865,204 @@ private struct TodoNamePromptSheet: View {
       store.renameGroup(group.id, name: clean)
     }
     dismiss()
+  }
+}
+
+private struct TodoGroupConfigImportSheet: View {
+  @ObservedObject var store: YunleTodoStore
+  @Environment(\.dismiss) private var dismiss
+
+  @State private var jsonText = ""
+  @State private var createMissingLists = false
+  @State private var fileError: String?
+  @State private var copiedCurrentNotice = false
+
+  private var parsedResult: Result<(TodoGroupConfiguration, TodoGroupConfigPlan), Error>? {
+    let trimmed = jsonText.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    do {
+      let config = try TodoGroupConfiguration.decode(from: Data(trimmed.utf8))
+      let plan = store.previewGroupConfiguration(config)
+      return .success((config, plan))
+    } catch {
+      return .failure(error)
+    }
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      Text("导入分组配置")
+        .font(.headline)
+
+      HStack(spacing: 8) {
+        Button("选择 JSON 文件…") { openJSONFile() }
+        Button("从剪贴板粘贴") {
+          if let text = NSPasteboard.general.string(forType: .string) {
+            fileError = nil
+            jsonText = text
+          }
+        }
+        Spacer()
+        Button(copiedCurrentNotice ? "已复制" : "复制当前配置") {
+          copyCurrentConfig()
+        }
+      }
+
+      TextEditor(text: $jsonText)
+        .font(.system(.caption, design: .monospaced))
+        .scrollContentBackground(.hidden)
+        .padding(8)
+        .frame(minHeight: 170, maxHeight: 220)
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+          RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .stroke(Color.primary.opacity(0.1), lineWidth: 1)
+        )
+
+      if let fileError {
+        Text(fileError)
+          .font(.caption)
+          .foregroundStyle(Color.augmaCritical)
+      }
+
+      previewSection
+
+      HStack {
+        Spacer()
+        Button("取消", role: .cancel) { dismiss() }
+        applyButton
+      }
+    }
+    .padding(20)
+    .frame(width: 520)
+  }
+
+  @ViewBuilder
+  private var previewSection: some View {
+    switch parsedResult {
+    case nil:
+      Text("支持粘贴或导入分组配置 JSON（可先点击「复制当前配置」发给助手整理，或使用简化格式 {\"groups\":[{\"name\":\"微信\",\"lists\":[\"微信\",\"红包封面\"]}]}）。")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    case .failure(let error):
+      Text(error.localizedDescription)
+        .font(.caption)
+        .foregroundStyle(Color.augmaCritical)
+    case .success((_, let plan)):
+      VStack(alignment: .leading, spacing: 8) {
+        HStack(spacing: 12) {
+          Text(String(format: String(appLocalized: "将新建 %lld 个分组"), plan.newGroupCount))
+          Text(String(format: String(appLocalized: "已匹配 %lld 个清单"), plan.matchedListCount))
+          Text(String(format: String(appLocalized: "将移动 %lld 个清单"), plan.movedListCount))
+          Text(String(format: String(appLocalized: "将更新 %lld 个清单"), plan.updatedListCount))
+        }
+        .font(.caption.weight(.medium))
+        .foregroundStyle(.secondary)
+
+        if !plan.groupSummaries.isEmpty || !plan.ungroupedMatchedTitles.isEmpty {
+          ScrollView {
+            VStack(alignment: .leading, spacing: 4) {
+              ForEach(plan.groupSummaries) { summary in
+                HStack(spacing: 6) {
+                  Text(summary.name)
+                    .font(.caption.weight(.semibold))
+                  if summary.isNew {
+                    Text("新建")
+                      .font(.caption2)
+                      .padding(.horizontal, 5)
+                      .padding(.vertical, 1)
+                      .background(Color.augmaAccent.opacity(0.16), in: Capsule())
+                      .foregroundStyle(Color.augmaAccent)
+                  }
+                  Spacer()
+                  Text(String(format: String(appLocalized: "%lld 个清单"), summary.matchedListTitles.count))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                }
+              }
+              if !plan.ungroupedMatchedTitles.isEmpty {
+                Text(String(format: String(appLocalized: "未分组：%@"), plan.ungroupedMatchedTitles.joined(separator: "、")))
+                  .font(.caption2)
+                  .foregroundStyle(.secondary)
+              }
+            }
+          }
+          .frame(maxHeight: 110)
+        }
+
+        if !plan.missingListTitles.isEmpty {
+          VStack(alignment: .leading, spacing: 6) {
+            Text(String(
+              format: String(appLocalized: "以下 %lld 个清单在当前账号中未找到：%@"),
+              plan.missingListTitles.count,
+              plan.missingListTitles.joined(separator: "、")
+            ))
+            .font(.caption)
+            .foregroundStyle(Color.augmaAccent)
+
+            Toggle("自动创建未匹配的清单", isOn: $createMissingLists)
+              .font(.caption)
+          }
+        }
+      }
+      .padding(10)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+  }
+
+  @ViewBuilder
+  private var applyButton: some View {
+    let resolved: (TodoGroupConfiguration, TodoGroupConfigPlan)? = {
+      if case .success(let value) = parsedResult { return value }
+      return nil
+    }()
+    let canApply = resolved.map { _, plan in
+      plan.hasChanges || (createMissingLists && !plan.missingListTitles.isEmpty)
+    } ?? false
+
+    Button("应用并同步") {
+      guard let (config, _) = resolved else { return }
+      _ = store.applyGroupConfiguration(config, createMissingLists: createMissingLists)
+      dismiss()
+    }
+    .buttonStyle(.borderedProminent)
+    .disabled(!canApply)
+  }
+
+  private func openJSONFile() {
+    let panel = NSOpenPanel()
+    panel.allowedContentTypes = [.json, .plainText]
+    panel.allowsMultipleSelection = false
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    do {
+      let values = try? url.resourceValues(forKeys: [.fileSizeKey])
+      if let size = values?.fileSize, size > 2 * 1024 * 1024 {
+        fileError = String(appLocalized: "配置 JSON 文件大小超过 2 MB 上限。")
+        return
+      }
+      let data = try Data(contentsOf: url)
+      guard data.count <= 2 * 1024 * 1024 else {
+        fileError = String(appLocalized: "配置 JSON 文件大小超过 2 MB 上限。")
+        return
+      }
+      fileError = nil
+      jsonText = String(decoding: data, as: UTF8.self)
+    } catch {
+      fileError = error.localizedDescription
+    }
+  }
+
+  private func copyCurrentConfig() {
+    do {
+      let json = try store.exportGroupConfiguration().encodedPrettyJSON()
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.setString(json, forType: .string)
+      fileError = nil
+      copiedCurrentNotice = true
+    } catch {
+      fileError = error.localizedDescription
+    }
   }
 }
 

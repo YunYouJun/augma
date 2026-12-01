@@ -1142,6 +1142,244 @@ final class TodoEngineTests: XCTestCase {
     )
   }
 
+  @MainActor
+  func testGroupOrderAndListSortOrderSyncToCloudAndReconcileAcrossDevices() async throws {
+    actor MockCloudServer {
+      private var storage: [UUID: YunleTodoRecord] = [:]
+      private(set) var mutationCount = 0
+
+      func handle(_ request: URLRequest) throws -> (Data, URLResponse) {
+        let uid = request.value(forHTTPHeaderField: "Authorization")?
+          .replacingOccurrences(of: "Bearer access-", with: "") ?? "cloud-user"
+        let url = request.url!
+        if request.httpMethod == "POST" {
+          mutationCount += 1
+          let mutation = try JSONDecoder().decode(YunleTodoMutation.self, from: request.httpBody ?? Data())
+          let nextVersion = (storage[mutation.id]?.version ?? 0) + 1
+          let stored = YunleTodoRecord(
+            id: mutation.id,
+            kind: mutation.kind,
+            version: nextVersion,
+            value: mutation.value,
+            deletedAt: mutation.value == nil ? "2026-12-01T12:00:00Z" : nil
+          )
+          storage[mutation.id] = stored
+          struct Reply: Encodable { let record: YunleTodoRecord }
+          let data = try JSONEncoder().encode(Reply(record: stored))
+          let response = HTTPURLResponse(
+            url: url, statusCode: 200, httpVersion: nil,
+            headerFields: ["Yunle-Todo-Subject": uid]
+          )!
+          return (data, response)
+        } else {
+          struct Page: Encodable {
+            let records: [YunleTodoRecord]
+            let cursor: String
+            let hasMore: Bool
+          }
+          let all = storage.values.sorted { $0.id.uuidString < $1.id.uuidString }
+          let page = Page(records: all, cursor: "1", hasMore: false)
+          let data = try JSONEncoder().encode(page)
+          let response = HTTPURLResponse(
+            url: url, statusCode: 200, httpVersion: nil,
+            headerFields: ["Yunle-Todo-Subject": uid]
+          )!
+          return (data, response)
+        }
+      }
+    }
+
+    let suiteA = "augma-todo-cloud-a-\(UUID().uuidString)"
+    let suiteB = "augma-todo-cloud-b-\(UUID().uuidString)"
+    let defaultsA = UserDefaults(suiteName: suiteA)!
+    let defaultsB = UserDefaults(suiteName: suiteB)!
+    let pendingDirA = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let pendingDirB = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer {
+      try? FileManager.default.removeItem(at: pendingDirA)
+      try? FileManager.default.removeItem(at: pendingDirB)
+      defaultsA.removePersistentDomain(forName: suiteA)
+      defaultsB.removePersistentDomain(forName: suiteB)
+    }
+
+    let account = YunleAccount(
+      uid: "cloud-user",
+      label: "cloud-user",
+      access: "access-cloud-user",
+      refresh: "refresh",
+      expires: .distantFuture,
+      issuer: YunleTodoOAuth.issuer,
+      clientID: YunleTodoOAuth.clientID
+    )
+    struct LocalVault: YunleAccountStorage {
+      let account: YunleAccount
+      func load() throws -> YunleAccount? { account }
+      func save(_ account: YunleAccount) throws {}
+      func remove() throws {}
+    }
+
+    let server = MockCloudServer()
+    let client = YunleTodoClient { try await server.handle($0) }
+
+    let deviceA = YunleTodoStore(
+      defaults: defaultsA,
+      vault: LocalVault(account: account),
+      client: client,
+      pendingDirectory: pendingDirA,
+      reminders: TodoReminderScheduler(enabled: false)
+    )
+    deviceA.restore()
+    _ = await deviceA.sync()
+
+    let g1 = deviceA.createGroup(name: "Work")!
+    let g2 = deviceA.createGroup(name: "Life")!
+    let l1 = deviceA.createList(title: "Alpha", groupID: g1.id)!
+    let l2 = deviceA.createList(title: "Beta", groupID: g1.id)!
+    let l3 = deviceA.createList(title: "Gamma", groupID: g2.id)!
+    let l4 = deviceA.createList(title: "Delta")!
+    _ = await deviceA.waitForQueueDrain()
+
+    // Reorder groups: Life (0), Work (1)
+    deviceA.moveGroup(g2.id, toTargetGroup: g1.id)
+    _ = await deviceA.waitForQueueDrain()
+    XCTAssertEqual(deviceA.listGroups.map(\.name), ["Life", "Work"])
+    XCTAssertEqual(deviceA.records[l3]?.listGroupOrder, 0)
+    XCTAssertEqual(deviceA.records[l1]?.listGroupOrder, 1)
+
+    // First list reorder initializes spaced sortOrder values
+    deviceA.moveList(l2, toTargetList: l1)
+    _ = await deviceA.waitForQueueDrain()
+    XCTAssertNotNil(deviceA.records[l1]?.listSortOrder)
+    XCTAssertNotNil(deviceA.records[l2]?.listSortOrder)
+
+    // Steady-state cross-group drag (l4 onto l1) sends only 1 list mutation
+    let beforeSteadyDrag = await server.mutationCount
+    deviceA.moveList(l4, toTargetList: l1)
+    _ = await deviceA.waitForQueueDrain()
+    let afterSteadyDrag = await server.mutationCount
+    XCTAssertEqual(afterSteadyDrag - beforeSteadyDrag, 1)
+    XCTAssertEqual(deviceA.records[l4]?.listGroupInfo?.id, g1.id)
+
+    // Creating a new list assigns tail sortOrder
+    let tailList = deviceA.createList(title: "Zebra")!
+    _ = await deviceA.waitForQueueDrain()
+    let tailSort = try XCTUnwrap(deviceA.records[tailList]?.listSortOrder)
+    let l1Sort = try XCTUnwrap(deviceA.records[l1]?.listSortOrder)
+    XCTAssertGreaterThan(tailSort, l1Sort)
+
+    let expectedGroupOrder = deviceA.listGroups.map(\.id)
+    let expectedListOrder = deviceA.lists.map(\.id)
+
+    // Fresh Device B syncs from cloud and reconstructs identical group & list orders
+    let deviceB = YunleTodoStore(
+      defaults: defaultsB,
+      vault: LocalVault(account: account),
+      client: client,
+      pendingDirectory: pendingDirB,
+      reminders: TodoReminderScheduler(enabled: false)
+    )
+    deviceB.restore()
+    let syncedB = await deviceB.sync()
+    XCTAssertTrue(syncedB)
+    XCTAssertEqual(deviceB.listGroups.map(\.id), expectedGroupOrder)
+    XCTAssertEqual(deviceB.lists.map(\.id), expectedListOrder)
+  }
+
+  @MainActor
+  func testGroupConfigurationExportPreviewAndBatchApply() throws {
+    let suite = "augma-todo-config-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    let pendingDir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer {
+      try? FileManager.default.removeItem(at: pendingDir)
+      defaults.removePersistentDomain(forName: suite)
+    }
+
+    let account = YunleAccount(
+      uid: "config-user",
+      label: "config-user",
+      access: "access",
+      refresh: "refresh",
+      expires: .distantFuture,
+      issuer: YunleTodoOAuth.issuer,
+      clientID: YunleTodoOAuth.clientID
+    )
+    struct LocalVault: YunleAccountStorage {
+      let account: YunleAccount
+      func load() throws -> YunleAccount? { account }
+      func save(_ account: YunleAccount) throws {}
+      func remove() throws {}
+    }
+
+    let store = YunleTodoStore(
+      defaults: defaults,
+      vault: LocalVault(account: account),
+      client: YunleTodoClient { _ in throw URLError(.notConnectedToInternet) },
+      pendingDirectory: pendingDir,
+      reminders: TodoReminderScheduler(enabled: false)
+    )
+    store.restore()
+
+    let listWeChat = store.createList(title: "微信")!
+    let listRedPacket = store.createList(title: "红包封面")!
+    let listPay = store.createList(title: "微信支付")!
+    let listMisc = store.createList(title: "个人杂项")!
+
+    // Export -> pretty JSON -> decode round-trip
+    let exported = store.exportGroupConfiguration()
+    let exportedJSON = try exported.encodedPrettyJSON()
+    let decodedExport = try TodoGroupConfiguration.decode(from: Data(exportedJSON.utf8))
+    XCTAssertEqual(decodedExport.ungrouped.map(\.title).sorted(), ["个人杂项", "微信", "微信支付", "红包封面"])
+
+    // Concise Microsoft To Do style JSON
+    let conciseJSON = """
+    {
+      "groups": [
+        {
+          "name": "微信",
+          "lists": ["微信", "红包封面", "未创建清单"]
+        }
+      ],
+      "ungrouped": ["个人杂项"]
+    }
+    """
+    let conciseConfig = try TodoGroupConfiguration.decode(from: Data(conciseJSON.utf8))
+    let plan = store.previewGroupConfiguration(conciseConfig)
+    XCTAssertEqual(plan.newGroupCount, 1)
+    XCTAssertEqual(plan.matchedListCount, 3)
+    XCTAssertEqual(plan.movedListCount, 2)
+    XCTAssertEqual(plan.missingListTitles, ["未创建清单"])
+    XCTAssertTrue(plan.hasChanges)
+
+    // Apply without creating missing lists
+    let firstResult = store.applyGroupConfiguration(conciseConfig, createMissingLists: false)
+    XCTAssertEqual(firstResult.createdGroups, 1)
+    XCTAssertEqual(firstResult.createdLists, 0)
+    XCTAssertEqual(firstResult.skippedMissingLists, 1)
+
+    let wechatGroup = try XCTUnwrap(store.listGroups.first(where: { $0.name == "微信" }))
+    XCTAssertEqual(store.lists.filter { $0.listGroupInfo?.id == wechatGroup.id }.map(\.id), [listWeChat, listRedPacket])
+    XCTAssertNil(store.records[listMisc]?.listGroupInfo)
+    XCTAssertNotNil(store.records[listPay])
+
+    // Apply with createMissingLists: true
+    let secondResult = store.applyGroupConfiguration(conciseConfig, createMissingLists: true)
+    XCTAssertEqual(secondResult.createdGroups, 0)
+    XCTAssertEqual(secondResult.createdLists, 1)
+    XCTAssertEqual(secondResult.skippedMissingLists, 0)
+
+    let wechatMemberTitles = store.lists
+      .filter { $0.listGroupInfo?.id == wechatGroup.id }
+      .map(\.title)
+    XCTAssertEqual(wechatMemberTitles, ["微信", "红包封面", "未创建清单"])
+
+    let sorts = store.lists
+      .filter { $0.listGroupInfo?.id == wechatGroup.id }
+      .compactMap(\.listSortOrder)
+    XCTAssertEqual(sorts.count, 3)
+    XCTAssertTrue(sorts[0] < sorts[1] && sorts[1] < sorts[2])
+  }
+
   private func makeTestPNG(width: Int, height: Int) -> Data {
     let rep = NSBitmapImageRep(
       bitmapDataPlanes: nil,
