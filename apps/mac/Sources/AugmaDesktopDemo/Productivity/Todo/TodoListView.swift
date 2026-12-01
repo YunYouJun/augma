@@ -536,6 +536,10 @@ struct TodoListView: View {
         ContentUnavailableView("暂无重要待办", systemImage: "star", description: Text("点击任务右侧的星标，将它固定在这里。"))
       case .planned:
         ContentUnavailableView("暂无计划任务", systemImage: "calendar", description: Text("为待办设置截止日期后，它们会按时间顺序出现在这里。"))
+      case .inbox:
+        ContentUnavailableView("收集箱已清空", systemImage: "tray", description: Text("未指定清单的待办与快速记录会先保存在这里。"))
+      case .all:
+        ContentUnavailableView("没有待办", systemImage: "checklist", description: Text("在下方输入框添加第一条待办。"))
       default:
         ContentUnavailableView("没有待办", systemImage: "checklist", description: Text("在下方输入框添加第一条待办。"))
       }

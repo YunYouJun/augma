@@ -7,6 +7,7 @@ struct TodoSidebarView: View {
   var isEmbedded: Bool = false
   let onNewList: (_ groupID: String?) -> Void
   let onRenameList: (YunleTodoRecord) -> Void
+  let onMergeListToInbox: (YunleTodoRecord) -> Void
   let onDeleteList: (YunleTodoRecord) -> Void
   let onNewGroup: () -> Void
   let onRenameGroup: (TodoListGroup) -> Void
@@ -76,15 +77,8 @@ struct TodoSidebarView: View {
           } isTargeted: {
             setDropTarget(.smart(.planned), targeted: $0)
           }
-        smartRow(.all, title: "全部", symbol: "tray.full", color: .secondary, accent: .augmaAccent)
+        smartRow(.all, title: "全部", symbol: "checklist", color: .secondary, accent: .augmaAccent)
           .accessibilityIdentifier("todo-scope-all")
-        smartRow(.inbox, title: "收件箱", symbol: "tray", color: .secondary, accent: .augmaAccent)
-          .accessibilityIdentifier("todo-scope-inbox")
-          .dropDestination(for: String.self) { items, _ in
-            handleDropToInbox(items)
-          } isTargeted: {
-            setDropTarget(.smart(.inbox), targeted: $0)
-          }
 
         Divider()
           .padding(.horizontal, 8)
@@ -95,6 +89,14 @@ struct TodoSidebarView: View {
           .foregroundStyle(.secondary)
           .padding(.horizontal, 10)
           .padding(.bottom, 2)
+
+        smartRow(.inbox, title: "收集箱", symbol: "tray", color: .augmaUpload, accent: .augmaUpload)
+          .accessibilityIdentifier("todo-scope-inbox")
+          .dropDestination(for: String.self) { items, _ in
+            handleDropToInbox(items)
+          } isTargeted: {
+            setDropTarget(.smart(.inbox), targeted: $0)
+          }
 
         ForEach(store.listGroups) { group in
           let members = store.lists.filter { $0.listGroupInfo?.id == group.id }
@@ -265,6 +267,7 @@ struct TodoSidebarView: View {
           }
         }
       }
+      Button("合并到收集箱…") { onMergeListToInbox(list) }
       Divider()
       Button("删除清单", role: .destructive) { onDeleteList(list) }
     }

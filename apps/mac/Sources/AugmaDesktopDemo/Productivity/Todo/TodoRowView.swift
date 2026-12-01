@@ -137,7 +137,7 @@ struct TodoRowView: View {
       }
 
       Menu("移至清单", systemImage: "folder") {
-        Button("收件箱") { onMoveToList(nil) }
+        Button("收集箱") { onMoveToList(nil) }
           .disabled(record.listID == nil)
         if !lists.isEmpty { Divider() }
         ForEach(lists) { list in

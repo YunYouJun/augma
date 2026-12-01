@@ -12,7 +12,7 @@ struct YunleConnectionControls: View {
       if let label = store.accountLabel {
         Text(label).fontWeight(.medium)
         Picker("快速记录默认清单", selection: $store.selectedListID) {
-          Text("收件箱").tag("")
+          Text("收集箱").tag("")
           if !store.selectedListID.isEmpty, !store.lists.contains(where: { $0.id.uuidString.lowercased() == store.selectedListID }) {
             Text("原清单不可用").tag(store.selectedListID)
           }
@@ -47,7 +47,7 @@ struct YunleCaptureControls: View {
   @ViewBuilder private var controls: some View {
     if store.connected {
       Picker("待办清单", selection: $store.selectedListID) {
-        Text("收件箱").tag("")
+        Text("收集箱").tag("")
         if !store.selectedListID.isEmpty, !store.lists.contains(where: { $0.id.uuidString.lowercased() == store.selectedListID }) {
           Text("原清单不可用").tag(store.selectedListID)
         }

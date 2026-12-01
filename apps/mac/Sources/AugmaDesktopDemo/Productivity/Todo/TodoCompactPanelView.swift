@@ -16,7 +16,8 @@ struct TodoCompactPanelView: View {
     (.myDay, "我的一天", "sun.max"),
     (.important, "重要", "star"),
     (.planned, "计划内", "calendar"),
-    (.all, "全部", "tray.full"),
+    (.all, "全部", "checklist"),
+    (.inbox, "收集箱", "tray"),
   ]
 
   var body: some View {

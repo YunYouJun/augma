@@ -97,7 +97,7 @@ struct TodoQuickAddBar: View {
 
           if scope.isCrossList {
             Menu {
-              Button("收件箱") { overrideListID = nil }
+              Button("收集箱") { overrideListID = nil }
               if !lists.isEmpty { Divider() }
               ForEach(lists) { list in
                 Button(list.title) { overrideListID = list.id }

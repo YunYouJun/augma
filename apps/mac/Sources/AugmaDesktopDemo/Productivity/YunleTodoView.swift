@@ -26,6 +26,7 @@ struct YunleTodoView: View {
   @State private var importingGroupConfig = false
   @State private var configExportError: String?
   @State private var listSheet: TodoListSheetTarget?
+  @State private var mergingListToInbox: YunleTodoRecord?
   @State private var deletingRecord: YunleTodoRecord?
   @State private var lightbox: TodoLightboxPresentation?
   @State private var quickLookURL: URL?
@@ -135,20 +136,69 @@ struct YunleTodoView: View {
       titleVisibility: .visible
     ) {
       if let record = deletingRecord {
-        Button(record.kind == .list ? "删除清单" : "删除待办", role: .destructive) {
-          if record.kind == .list {
-            store.deleteList(record.id)
-            if case .list(record.id) = scope { scope = .myDay }
-          } else {
-            store.deleteTask(record.id)
-            if selectedTaskID == record.id { selectedTaskID = nil }
+        if record.kind == .list, store.totalTaskCount(forList: record.id) > 0 {
+          Button("移入收集箱并删除清单", role: .destructive) {
+            if store.mergeListToInbox(record.id, deleteListAfter: true), case .list(record.id) = scope {
+              scope = .inbox
+            }
+            deletingRecord = nil
           }
-          deletingRecord = nil
+        } else {
+          Button(record.kind == .list ? "删除清单" : "删除待办", role: .destructive) {
+            if record.kind == .list {
+              store.deleteList(record.id)
+              if case .list(record.id) = scope { scope = .myDay }
+            } else {
+              store.deleteTask(record.id)
+              if selectedTaskID == record.id { selectedTaskID = nil }
+            }
+            deletingRecord = nil
+          }
         }
       }
       Button("取消", role: .cancel) { deletingRecord = nil }
     } message: {
-      Text(deletingRecord?.title ?? "")
+      if let record = deletingRecord, record.kind == .list {
+        let count = store.totalTaskCount(forList: record.id)
+        if count > 0 {
+          Text(String(format: String(appLocalized: "「%@」中还有 %lld 条待办。可以直接将它们移入收集箱并删除清单。"), record.title, count))
+        } else {
+          Text(record.title)
+        }
+      } else {
+        Text(deletingRecord?.title ?? "")
+      }
+    }
+    .confirmationDialog(
+      "合并到收集箱？",
+      isPresented: Binding(get: { mergingListToInbox != nil }, set: { if !$0 { mergingListToInbox = nil } }),
+      titleVisibility: .visible
+    ) {
+      if let list = mergingListToInbox {
+        let count = store.totalTaskCount(forList: list.id)
+        Button("移入收集箱并删除清单", role: .destructive) {
+          if store.mergeListToInbox(list.id, deleteListAfter: true), case .list(list.id) = scope {
+            scope = .inbox
+          }
+          mergingListToInbox = nil
+        }
+        if count > 0 {
+          Button("仅移入收集箱") {
+            store.mergeListToInbox(list.id, deleteListAfter: false)
+            mergingListToInbox = nil
+          }
+        }
+      }
+      Button("取消", role: .cancel) { mergingListToInbox = nil }
+    } message: {
+      if let list = mergingListToInbox {
+        let count = store.totalTaskCount(forList: list.id)
+        if count > 0 {
+          Text(String(format: String(appLocalized: "「%@」包含 %lld 条待办，将全部移入收集箱。"), list.title, count))
+        } else {
+          Text(String(format: String(appLocalized: "「%@」目前没有待办，删除后不会影响其他数据。"), list.title))
+        }
+      }
     }
     .alert("无法预览附件", isPresented: Binding(get: { attachmentError != nil }, set: { if !$0 { attachmentError = nil } })) {
       Button("好", role: .cancel) { attachmentError = nil }
@@ -369,6 +419,7 @@ struct YunleTodoView: View {
       isEmbedded: presentation == .embeddedMain,
       onNewList: { groupID in listSheet = .newList(groupID: groupID) },
       onRenameList: { list in listSheet = .renameList(list) },
+      onMergeListToInbox: { list in mergingListToInbox = list },
       onDeleteList: { list in deletingRecord = list },
       onNewGroup: { listSheet = .newGroup },
       onRenameGroup: { group in listSheet = .renameGroup(group) }
@@ -444,6 +495,7 @@ struct YunleTodoView: View {
       scope: scope,
       referenceDate: referenceDate,
       onEditList: { listSheet = .renameList($0) },
+      onMergeListToInbox: { mergingListToInbox = $0 },
       onDeleteList: { deletingRecord = $0 }
     )
   }
@@ -523,7 +575,7 @@ struct YunleTodoView: View {
         .keyboardShortcut("3", modifiers: .command)
       Button("全部") { scope = .all }
         .keyboardShortcut("4", modifiers: .command)
-      Button("收件箱") { scope = .inbox }
+      Button("收集箱") { scope = .inbox }
         .keyboardShortcut("5", modifiers: .command)
     }
     .opacity(0)
@@ -538,7 +590,7 @@ struct YunleTodoView: View {
     case .important: String(appLocalized: "重要")
     case .planned: String(appLocalized: "计划内")
     case .all: String(appLocalized: "全部")
-    case .inbox: String(appLocalized: "收件箱")
+    case .inbox: String(appLocalized: "收集箱")
     case .list(let id): store.listTitle(for: id)
     }
   }
@@ -556,6 +608,19 @@ struct YunleTodoView: View {
     presentation == .standaloneWindow
   }
 
+  static func focusScope(for task: YunleTodoRecord, records: [UUID: YunleTodoRecord]) -> TodoScope {
+    if let listID = task.listID,
+       let list = records[listID],
+       list.kind == .list,
+       list.deletedAt == nil {
+      return .list(listID)
+    }
+    if task.listID == nil {
+      return .inbox
+    }
+    return .all
+  }
+
   private func consumePendingFocus() {
     guard Self.consumesPendingFocus(for: presentation),
           let targetID = store.pendingFocusTaskID,
@@ -565,11 +630,7 @@ struct YunleTodoView: View {
       return
     }
     search = ""
-    if let listID = task.listID, store.records[listID]?.deletedAt == nil {
-      scope = .list(listID)
-    } else {
-      scope = .all
-    }
+    scope = Self.focusScope(for: task, records: store.records)
     selectedTaskID = targetID
     inspectorPresented = true
     store.pendingFocusTaskID = nil
@@ -634,6 +695,7 @@ private struct TodoSortAndViewMenu: View {
   let scope: TodoScope
   let referenceDate: Date
   let onEditList: (YunleTodoRecord) -> Void
+  let onMergeListToInbox: (YunleTodoRecord) -> Void
   let onDeleteList: (YunleTodoRecord) -> Void
 
   var body: some View {
@@ -701,6 +763,7 @@ private struct TodoSortAndViewMenu: View {
       if case .list(let id) = scope, let list = store.records[id] {
         Divider()
         Button("编辑清单…") { onEditList(list) }
+        Button("合并到收集箱…") { onMergeListToInbox(list) }
         Button("删除清单", role: .destructive) { onDeleteList(list) }
       }
     } label: {

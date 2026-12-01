@@ -1590,7 +1590,7 @@
 "待办操作" = "Task Actions";
 "截止时间" = "Due Date";
 "搜索待办" = "Search Tasks";
-"收件箱" = "Inbox";
+"收集箱" = "Inbox";
 "新子步骤" = "New Step";
 "新建待办" = "New Task";
 "新建清单" = "New List";
@@ -1943,3 +1943,12 @@
 "无法解析分组配置 JSON。" = "Unable to parse group configuration JSON.";
 "不支持的分组配置版本。" = "Unsupported group configuration version.";
 "不支持的分组配置格式。" = "Unsupported group configuration format.";
+"合并到收集箱…" = "Merge into Inbox…";
+"合并到收集箱？" = "Merge into Inbox?";
+"移入收集箱并删除清单" = "Move to Inbox and Delete List";
+"仅移入收集箱" = "Move to Inbox Only";
+"「%@」包含 %lld 条待办，将全部移入收集箱。" = "“%@” has %lld tasks. All of them will be moved to Inbox.";
+"「%@」目前没有待办，删除后不会影响其他数据。" = "“%@” has no tasks. Deleting it will not affect any other data.";
+"「%@」中还有 %lld 条待办。可以直接将它们移入收集箱并删除清单。" = "“%@” still has %lld tasks. You can move them to Inbox and delete the list.";
+"收集箱已清空" = "Inbox Is Empty";
+"未指定清单的待办与快速记录会先保存在这里。" = "Tasks without a list and quick captures appear here.";

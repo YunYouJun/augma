@@ -354,6 +354,10 @@ final class TodoEngineTests: XCTestCase {
       XCTAssertEqual(String(appLocalized: "昨天未完成"), "Incomplete from Yesterday")
       XCTAssertEqual(String(appLocalized: "隐藏已完成待办"), "Hide Completed Tasks")
       XCTAssertEqual(String(appLocalized: "完成子步骤"), "Complete Step")
+      XCTAssertEqual(String(appLocalized: "收集箱"), "Inbox")
+      XCTAssertEqual(String(appLocalized: "合并到收集箱…"), "Merge into Inbox…")
+      XCTAssertEqual(String(appLocalized: "移入收集箱并删除清单"), "Move to Inbox and Delete List")
+      XCTAssertEqual(String(appLocalized: "收集箱已清空"), "Inbox Is Empty")
     }
     NativeLocalization.$context.withValue(.init(language: "ja-JP", resources: localizationResources)) {
       XCTAssertEqual(TodoSortField.importance.title, "重要度")
@@ -361,10 +365,18 @@ final class TodoEngineTests: XCTestCase {
       XCTAssertEqual(String(appLocalized: "昨天未完成"), "昨日の未完了")
       XCTAssertEqual(String(appLocalized: "隐藏已完成待办"), "完了済みタスクを非表示")
       XCTAssertEqual(String(appLocalized: "完成子步骤"), "ステップを完了")
+      XCTAssertEqual(String(appLocalized: "收集箱"), "インボックス")
+      XCTAssertEqual(String(appLocalized: "合并到收集箱…"), "インボックスへ統合…")
+      XCTAssertEqual(String(appLocalized: "移入收集箱并删除清单"), "インボックスへ移動してリストを削除")
+      XCTAssertEqual(String(appLocalized: "收集箱已清空"), "インボックスは空です")
     }
     NativeLocalization.$context.withValue(.init(language: "zh-CN", resources: localizationResources)) {
       XCTAssertEqual(TodoSortField.importance.title, "重要性")
       XCTAssertEqual(String(appLocalized: "昨天未完成"), "昨天未完成")
+      XCTAssertEqual(String(appLocalized: "收集箱"), "收集箱")
+      XCTAssertEqual(String(appLocalized: "合并到收集箱…"), "合并到收集箱…")
+      XCTAssertEqual(String(appLocalized: "移入收集箱并删除清单"), "移入收集箱并删除清单")
+      XCTAssertEqual(String(appLocalized: "收集箱已清空"), "收集箱已清空")
     }
   }
 
@@ -1383,6 +1395,196 @@ final class TodoEngineTests: XCTestCase {
       XCTAssertNil(list.listSortOrder)
       XCTAssertNil(list.listGroupOrder)
     }
+  }
+
+  @MainActor
+  func testMergeListToInboxMovesOpenAndCompletedTasksDeletesListAndResetsQuickCaptureSelection() async throws {
+    actor MockMergeServer {
+      private var storage: [UUID: YunleTodoRecord] = [:]
+      private(set) var mutationLog: [(kind: YunleTodoRecord.Kind, id: UUID, isDelete: Bool, listIdPresent: Bool)] = []
+
+      func handle(_ request: URLRequest) throws -> (Data, URLResponse) {
+        let uid = request.value(forHTTPHeaderField: "Authorization")?
+          .replacingOccurrences(of: "Bearer access-", with: "") ?? "merge-user"
+        let url = request.url!
+        if request.httpMethod == "POST" {
+          let mutation = try JSONDecoder().decode(YunleTodoMutation.self, from: request.httpBody ?? Data())
+          mutationLog.append((
+            kind: mutation.kind,
+            id: mutation.id,
+            isDelete: mutation.value == nil,
+            listIdPresent: mutation.value?["listId"] != nil
+          ))
+          let nextVersion = (storage[mutation.id]?.version ?? 0) + 1
+          let stored = YunleTodoRecord(
+            id: mutation.id,
+            kind: mutation.kind,
+            version: nextVersion,
+            value: mutation.value,
+            deletedAt: mutation.value == nil ? "2026-12-01T12:00:00Z" : nil
+          )
+          storage[mutation.id] = stored
+          struct Reply: Encodable { let record: YunleTodoRecord }
+          let data = try JSONEncoder().encode(Reply(record: stored))
+          let response = HTTPURLResponse(
+            url: url, statusCode: 200, httpVersion: nil,
+            headerFields: ["Yunle-Todo-Subject": uid]
+          )!
+          return (data, response)
+        } else {
+          struct Page: Encodable {
+            let records: [YunleTodoRecord]
+            let cursor: String
+            let hasMore: Bool
+          }
+          let all = storage.values.sorted { $0.id.uuidString < $1.id.uuidString }
+          let page = Page(records: all, cursor: "1", hasMore: false)
+          let data = try JSONEncoder().encode(page)
+          let response = HTTPURLResponse(
+            url: url, statusCode: 200, httpVersion: nil,
+            headerFields: ["Yunle-Todo-Subject": uid]
+          )!
+          return (data, response)
+        }
+      }
+    }
+
+    let suite = "augma-todo-merge-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    let pendingDir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer {
+      try? FileManager.default.removeItem(at: pendingDir)
+      defaults.removePersistentDomain(forName: suite)
+    }
+
+    let account = YunleAccount(
+      uid: "merge-user",
+      label: "merge-user",
+      access: "access-merge-user",
+      refresh: "refresh",
+      expires: .distantFuture,
+      issuer: YunleTodoOAuth.issuer,
+      clientID: YunleTodoOAuth.clientID
+    )
+    struct LocalVault: YunleAccountStorage {
+      let account: YunleAccount
+      func load() throws -> YunleAccount? { account }
+      func save(_ account: YunleAccount) throws {}
+      func remove() throws {}
+    }
+
+    let server = MockMergeServer()
+    let client = YunleTodoClient { try await server.handle($0) }
+    let store = YunleTodoStore(
+      defaults: defaults,
+      vault: LocalVault(account: account),
+      client: client,
+      pendingDirectory: pendingDir,
+      reminders: TodoReminderScheduler(enabled: false)
+    )
+    store.restore()
+    let now = Date(timeIntervalSince1970: 1_796_112_000)
+    store.handleEnvironmentTimeChange(now: now)
+
+    // Case 1: mergeListToInbox(..., deleteListAfter: false) keeps the emptied list
+    let keepListID = try XCTUnwrap(store.createList(title: "Keep After Merge"))
+    let keepOpenID = try XCTUnwrap(store.createTask(title: "Keep Open", listID: keepListID, now: now))
+    let keepDoneID = try XCTUnwrap(store.createTask(title: "Keep Done", listID: keepListID, now: now))
+    store.toggleCompletion(keepDoneID, now: now)
+    XCTAssertEqual(store.totalTaskCount(forList: keepListID), 2)
+
+    XCTAssertTrue(store.mergeListToInbox(keepListID, deleteListAfter: false))
+    XCTAssertNotNil(store.records[keepListID])
+    XCTAssertEqual(store.totalTaskCount(forList: keepListID), 0)
+    XCTAssertNil(store.records[keepOpenID]?.listID)
+    XCTAssertNil(store.records[keepDoneID]?.listID)
+
+    let drainedKeep = await store.waitForQueueDrain()
+    XCTAssertTrue(drainedKeep)
+
+    // Case 2: mergeListToInbox(..., deleteListAfter: true) moves all tasks before deleting list & resets selectedListID
+    let tasksListID = try XCTUnwrap(store.createList(title: "任务"))
+    let openTaskID = try XCTUnwrap(store.createTask(title: "Migrated Open", listID: tasksListID, now: now))
+    let doneTaskID = try XCTUnwrap(store.createTask(title: "Migrated Done", listID: tasksListID, now: now))
+    store.toggleCompletion(doneTaskID, now: now)
+    store.selectedListID = tasksListID.uuidString.lowercased()
+
+    // Ensure create/toggle mutations drain first so merge sends fresh task patches followed by list delete
+    let drainedPreMerge = await store.waitForQueueDrain()
+    XCTAssertTrue(drainedPreMerge)
+    let logCountBeforeMerge = await server.mutationLog.count
+
+    XCTAssertTrue(store.mergeListToInbox(tasksListID, deleteListAfter: true))
+    XCTAssertEqual(store.selectedListID, "")
+    XCTAssertNil(store.records[tasksListID])
+    XCTAssertNil(store.records[openTaskID]?.listID)
+    XCTAssertNil(store.records[doneTaskID]?.listID)
+    XCTAssertTrue(store.tasksForScope(.inbox, now: now).contains(where: { $0.id == openTaskID }))
+    XCTAssertTrue(store.tasksForScope(.inbox, now: now).contains(where: { $0.id == doneTaskID }))
+
+    let drainedMerge = await store.waitForQueueDrain()
+    XCTAssertTrue(drainedMerge)
+    let mergeMutations = Array((await server.mutationLog).dropFirst(logCountBeforeMerge))
+    XCTAssertEqual(mergeMutations.count, 3)
+    XCTAssertEqual(Set(mergeMutations.prefix(2).map(\.id)), Set([openTaskID, doneTaskID]))
+    XCTAssertTrue(mergeMutations.prefix(2).allSatisfy { $0.kind == .task && !$0.isDelete && !$0.listIdPresent })
+    XCTAssertEqual(mergeMutations.last?.kind, .list)
+    XCTAssertEqual(mergeMutations.last?.id, tasksListID)
+    XCTAssertEqual(mergeMutations.last?.isDelete, true)
+
+    // Case 3: deleteList on emptied list resets quick-capture selectedListID
+    store.selectedListID = keepListID.uuidString.lowercased()
+    store.deleteList(keepListID)
+    XCTAssertEqual(store.selectedListID, "")
+    XCTAssertNil(store.records[keepListID])
+    let drainedDelete = await store.waitForQueueDrain()
+    XCTAssertTrue(drainedDelete)
+  }
+
+  @MainActor
+  func testFocusScopeRoutesInboxTasksToInboxAndOrphanedTasksToAll() {
+    let validListID = UUID()
+    let deletedListID = UUID()
+    let missingListID = UUID()
+
+    let records: [UUID: YunleTodoRecord] = [
+      validListID: YunleTodoRecord(id: validListID, kind: .list, version: 1, value: ["title": .string("Work")], deletedAt: nil),
+      deletedListID: YunleTodoRecord(id: deletedListID, kind: .list, version: 2, value: ["title": .string("Old")], deletedAt: "2026-12-01T10:00:00Z"),
+    ]
+
+    let listedTask = YunleTodoRecord(
+      id: UUID(),
+      kind: .task,
+      version: 1,
+      value: ["title": .string("Listed"), "listId": .string(validListID.uuidString.lowercased())],
+      deletedAt: nil
+    )
+    let inboxTask = YunleTodoRecord(
+      id: UUID(),
+      kind: .task,
+      version: 1,
+      value: ["title": .string("Inbox")],
+      deletedAt: nil
+    )
+    let deletedListTask = YunleTodoRecord(
+      id: UUID(),
+      kind: .task,
+      version: 1,
+      value: ["title": .string("DeletedList"), "listId": .string(deletedListID.uuidString.lowercased())],
+      deletedAt: nil
+    )
+    let missingListTask = YunleTodoRecord(
+      id: UUID(),
+      kind: .task,
+      version: 1,
+      value: ["title": .string("MissingList"), "listId": .string(missingListID.uuidString.lowercased())],
+      deletedAt: nil
+    )
+
+    XCTAssertEqual(YunleTodoView.focusScope(for: listedTask, records: records), .list(validListID))
+    XCTAssertEqual(YunleTodoView.focusScope(for: inboxTask, records: records), .inbox)
+    XCTAssertEqual(YunleTodoView.focusScope(for: deletedListTask, records: records), .all)
+    XCTAssertEqual(YunleTodoView.focusScope(for: missingListTask, records: records), .all)
   }
 
   private func makeTestPNG(width: Int, height: Int) -> Data {

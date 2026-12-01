@@ -820,8 +820,8 @@ struct TodoInspectorView: View {
         return record
       }
       propertyRow(
-        icon: assignedList?.listIconPreset.symbolName ?? "folder",
-        iconColor: assignedList?.listColorPreset.color ?? .secondary,
+        icon: assignedList?.listIconPreset.symbolName ?? (task.listID == nil ? "tray" : "folder"),
+        iconColor: assignedList?.listColorPreset.color ?? (task.listID == nil ? .augmaUpload : .secondary),
         label: "清单"
       ) {
         Menu {
@@ -829,9 +829,9 @@ struct TodoInspectorView: View {
             store.moveTask(task.id, toList: nil)
           } label: {
             if task.listID == nil {
-              Label("收件箱", systemImage: "checkmark")
+              Label("收集箱", systemImage: "checkmark")
             } else {
-              Text("收件箱")
+              Text("收集箱")
             }
           }
           if !store.lists.isEmpty { Divider() }

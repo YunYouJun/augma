@@ -1364,11 +1364,71 @@ final class YunleTodoStore: ObservableObject {
 
   func deleteList(_ id: UUID) {
     guard let list = records[id], list.kind == .list else { return }
+    guard enqueue([TodoQueuedMutation(recordID: id, kind: .list, operation: .delete)]) else { return }
     if let uid = account?.uid, listOrder.contains(id) {
       listOrder.removeAll { $0 == id }
       saveListOrder(uid)
     }
-    _ = enqueue([TodoQueuedMutation(recordID: id, kind: .list, operation: .delete)])
+    if selectedListID.lowercased() == id.uuidString.lowercased() {
+      selectedListID = ""
+    }
+  }
+
+  func totalTaskCount(forList listID: UUID) -> Int {
+    cachedTasksByList[listID]?.count ?? 0
+  }
+
+  /// Move all non-deleted tasks (open and completed) from `listID` into the Inbox (`listId == nil`)
+  /// and optionally delete the emptied list in strict FIFO order.
+  @discardableResult
+  func mergeListToInbox(_ listID: UUID, deleteListAfter: Bool = true) -> Bool {
+    guard account != nil,
+          let list = records[listID],
+          list.kind == .list,
+          list.deletedAt == nil else {
+      return false
+    }
+    _ = flushDrafts()
+    let pendingListCreateID = pendingQueue.last(where: {
+      $0.recordID == listID && $0.kind == .list && $0.operation.isCreate
+    })?.mutationId
+    let tasksInList = cachedTasksByList[listID] ?? []
+
+    var ops: [TodoQueuedMutation] = tasksInList.map { task in
+      let pendingTaskCreateID = pendingQueue.last(where: {
+        $0.recordID == task.id && $0.kind == .task && $0.operation.isCreate
+      })?.mutationId
+      return TodoQueuedMutation(
+        recordID: task.id,
+        kind: .task,
+        operation: .patch(["listId": .remove]),
+        dependsOn: pendingTaskCreateID ?? pendingListCreateID
+      )
+    }
+    if deleteListAfter {
+      ops.append(
+        TodoQueuedMutation(
+          recordID: listID,
+          kind: .list,
+          operation: .delete,
+          dependsOn: pendingListCreateID
+        )
+      )
+    }
+    if ops.isEmpty {
+      return true
+    }
+    guard enqueue(ops) else { return false }
+    if deleteListAfter {
+      if let uid = account?.uid, listOrder.contains(listID) {
+        listOrder.removeAll { $0 == listID }
+        saveListOrder(uid)
+      }
+      if selectedListID.lowercased() == listID.uuidString.lowercased() {
+        selectedListID = ""
+      }
+    }
+    return true
   }
 
   func assignList(_ listID: UUID, toGroup groupID: String?, appendToGroupEnd: Bool = true) {
@@ -1979,7 +2039,7 @@ final class YunleTodoStore: ObservableObject {
   // MARK: - Queries, Suggestions, Sorting & Preferences
 
   func listTitle(for id: UUID?) -> String {
-    guard let id else { return String(appLocalized: "收件箱") }
+    guard let id else { return String(appLocalized: "收集箱") }
     if let list = records[id], list.kind == .list, list.deletedAt == nil {
       return list.title
     }
