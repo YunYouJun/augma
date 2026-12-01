@@ -3,6 +3,7 @@ import AuthenticationServices
 import CryptoKit
 import Foundation
 import Security
+import Synchronization
 
 private extension Data {
   var url64: String { base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "") }
@@ -13,23 +14,40 @@ private extension Data {
   }
 }
 
+// AuthenticationServices may deliver its reply on an XPC queue, even after start() failed.
+final class TodoAuthCallback: Sendable {
+  private let pending: Mutex<CheckedContinuation<URL, any Error>?>
+
+  init(_ continuation: CheckedContinuation<URL, any Error>) {
+    pending = Mutex(continuation)
+  }
+
+  func finish(_ url: URL?, _ error: (any Error)?) {
+    let continuation = pending.withLock { value in
+      let result = value
+      value = nil
+      return result
+    }
+    if let url { continuation?.resume(returning: url) }
+    else { continuation?.resume(throwing: error ?? CancellationError()) }
+  }
+}
+
 @MainActor
 private final class TodoAuthWindow: NSObject, ASWebAuthenticationPresentationContextProviding {
   let anchor: NSWindow
+  private var session: ASWebAuthenticationSession?
   init(anchor: NSWindow) { self.anchor = anchor }
   func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor { anchor }
   func open(_ url: URL) async throws -> URL {
-    var session: ASWebAuthenticationSession?
     defer { session = nil }
     return try await withCheckedThrowingContinuation { continuation in
-      let current = ASWebAuthenticationSession(url: url, callback: .customScheme("fun.yunle.augma.todo")) { result, error in
-        if let result { continuation.resume(returning: result) }
-        else { continuation.resume(throwing: error ?? CancellationError()) }
-      }
+      let callback = TodoAuthCallback(continuation)
+      let current = ASWebAuthenticationSession(url: url, callback: .customScheme("fun.yunle.augma.todo"),
+                                               completionHandler: callback.finish)
+      current.presentationContextProvider = self
       session = current
-      session?.presentationContextProvider = self
-      session?.prefersEphemeralWebBrowserSession = true
-      if !current.start() { continuation.resume(throwing: YunleTodoError(status: 503, code: nil)) }
+      if !current.start() { callback.finish(nil, YunleTodoError(status: 503, code: nil)) }
     }
   }
 }
@@ -66,7 +84,9 @@ struct YunleTodoOAuth {
 
   @MainActor
   func login() async throws -> YunleAccount {
-    guard let anchor = NSApp.keyWindow ?? NSApp.mainWindow else { throw YunleTodoError(status: 503, code: nil) }
+    guard let anchor = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.orderedWindows.first(where: { $0.isVisible && $0.canBecomeMain }) else {
+      throw YunleTodoError(status: 503, code: nil)
+    }
     let verifier = try random(), state = try random(), nonce = try random()
     var url = URLComponents(string: Self.issuer + "/oauth2/authorize")!
     let params = ["client_id": Self.clientID, "redirect_uri": Self.callback, "response_type": "code",
