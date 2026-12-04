@@ -33,7 +33,7 @@ struct TodoCompactPanelView: View {
     .task {
       store.restore()
       store.handleEnvironmentTimeChange()
-      if store.connected { await store.sync() }
+      if store.connected { await store.syncIfStale() }
     }
     .onDisappear {
       _ = store.flushDrafts()
@@ -175,13 +175,15 @@ struct TodoCompactPanelView: View {
 
       ScrollView {
         if isEmptyResult {
-          ContentUnavailableView(
-            search.isEmpty ? String(appLocalized: "暂无待办") : String(appLocalized: "没有匹配的待办"),
-            systemImage: search.isEmpty ? "checkmark.circle" : "magnifyingglass",
-            description: Text(search.isEmpty ? String(appLocalized: "在下方输入并按回车，即可快速记下一条待办。") : String(appLocalized: "换个关键词试试。"))
-          )
-          .frame(maxWidth: .infinity, minHeight: 220)
-          .padding(16)
+          if !search.isEmpty || store.hasInitialData {
+            ContentUnavailableView(
+              search.isEmpty ? String(appLocalized: "暂无待办") : String(appLocalized: "没有匹配的待办"),
+              systemImage: search.isEmpty ? "checkmark.circle" : "magnifyingglass",
+              description: Text(search.isEmpty ? String(appLocalized: "在下方输入并按回车，即可快速记下一条待办。") : String(appLocalized: "换个关键词试试。"))
+            )
+            .frame(maxWidth: .infinity, minHeight: 220)
+            .padding(16)
+          }
         } else {
           LazyVStack(alignment: .leading, spacing: 6) {
             if scope == .planned {
@@ -282,13 +284,22 @@ struct TodoCompactPanelView: View {
       .buttonStyle(.borderless)
       .help("搜索待办")
 
-      Button("同步", systemImage: "arrow.clockwise") {
+      Button {
         Task { await store.sync() }
+      } label: {
+        ZStack {
+          Image(systemName: "arrow.clockwise")
+            .opacity(store.syncing ? 0 : 1)
+          if store.syncing {
+            ProgressView()
+              .controlSize(.mini)
+          }
+        }
       }
-      .labelStyle(.iconOnly)
       .buttonStyle(.borderless)
       .disabled(store.syncing)
-      .help("同步云乐坊待办")
+      .help(store.syncing ? String(appLocalized: "正在同步待办…") : String(appLocalized: "同步云乐坊待办"))
+      .accessibilityLabel(store.syncing ? String(appLocalized: "正在同步待办…") : String(appLocalized: "同步"))
 
       Button("在独立窗口打开", systemImage: "macwindow", action: onOpenStandalone)
         .labelStyle(.iconOnly)

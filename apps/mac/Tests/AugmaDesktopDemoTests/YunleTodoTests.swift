@@ -984,4 +984,290 @@ extension YunleTodoTests {
       window.contentView = nil
     }
   }
+
+  @MainActor
+  func testDiskCacheHydratesOnRestoreAndUsesIncrementalCursor() async throws {
+    let transport = TodoTransport()
+    await transport.add((200, """
+    {"cursor":"5","hasMore":false,"records":[
+      {"id":"\(first)","kind":"task","version":1,"deletedAt":null,"value":{"title":"Cached Task","status":"notStarted"}}]}
+    """))
+    await transport.add((200, """
+    {"cursor":"6","hasMore":false,"records":[
+      {"id":"\(second)","kind":"task","version":1,"deletedAt":null,"value":{"title":"New Task","status":"notStarted"}}]}
+    """))
+
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }
+
+    let client = YunleTodoClient { try await transport.send($0) }
+    let firstLaunch = YunleTodoStore(
+      defaults: defaults,
+      vault: MemoryYunleAccount(account("user-a")),
+      client: client,
+      pendingDirectory: directory,
+      reminders: TodoReminderScheduler(enabled: false)
+    )
+    await firstLaunch.sync()
+    XCTAssertEqual(firstLaunch.tasks.map(\.title), ["Cached Task"])
+
+    let relaunched = YunleTodoStore(
+      defaults: defaults,
+      vault: MemoryYunleAccount(account("user-a")),
+      client: client,
+      pendingDirectory: directory,
+      reminders: TodoReminderScheduler(enabled: false)
+    )
+    relaunched.restore()
+    XCTAssertTrue(relaunched.hasLoadedCache)
+    XCTAssertTrue(relaunched.hasInitialData)
+    XCTAssertFalse(relaunched.hasSynced)
+    XCTAssertEqual(relaunched.tasks.map(\.title), ["Cached Task"])
+
+    let incrementalOK = await relaunched.sync()
+    XCTAssertTrue(incrementalOK)
+    XCTAssertTrue(relaunched.hasSynced)
+    XCTAssertEqual(relaunched.tasks.map(\.title).sorted(), ["Cached Task", "New Task"])
+
+    let requests = await transport.requests
+    XCTAssertEqual(requests.compactMap { $0.url?.query }, ["cursor=0&limit=100", "cursor=5&limit=100"])
+  }
+
+  @MainActor
+  func testDiskCacheIsolatesAccountsAndClearsOnDisconnect() async throws {
+    let transport = TodoTransport()
+    await transport.add((200, """
+    {"cursor":"4","hasMore":false,"records":[
+      {"id":"\(first)","kind":"task","version":1,"deletedAt":null,"value":{"title":"Private Task","status":"notStarted"}}]}
+    """))
+    await transport.add((200, """
+    {"cursor":"1","hasMore":false,"records":[]}
+    """))
+
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }
+
+    let client = YunleTodoClient { try await transport.send($0) }
+    let accountAVault = MemoryYunleAccount(account("user-a"))
+    let storeA = YunleTodoStore(
+      defaults: defaults,
+      vault: accountAVault,
+      client: client,
+      pendingDirectory: directory,
+      reminders: TodoReminderScheduler(enabled: false)
+    )
+    await storeA.sync()
+    XCTAssertEqual(storeA.tasks.map(\.title), ["Private Task"])
+
+    let storeB = YunleTodoStore(
+      defaults: defaults,
+      vault: MemoryYunleAccount(account("user-b")),
+      client: client,
+      pendingDirectory: directory,
+      reminders: TodoReminderScheduler(enabled: false)
+    )
+    storeB.restore()
+    XCTAssertFalse(storeB.hasLoadedCache)
+    XCTAssertTrue(storeB.tasks.isEmpty)
+
+    storeA.disconnect()
+
+    let relaunchedA = YunleTodoStore(
+      defaults: defaults,
+      vault: MemoryYunleAccount(account("user-a")),
+      client: client,
+      pendingDirectory: directory,
+      reminders: TodoReminderScheduler(enabled: false)
+    )
+    relaunchedA.restore()
+    XCTAssertFalse(relaunchedA.hasLoadedCache)
+    XCTAssertTrue(relaunchedA.tasks.isEmpty)
+
+    let resynced = await relaunchedA.sync()
+    XCTAssertTrue(resynced)
+    let requests = await transport.requests
+    XCTAssertEqual(requests.compactMap { $0.url?.query }, ["cursor=0&limit=100", "cursor=0&limit=100"])
+  }
+
+  @MainActor
+  func testCorruptDiskCacheIsIgnoredAndRecoversFromCursorZero() async throws {
+    let transport = TodoTransport()
+    await transport.add((200, """
+    {"cursor":"2","hasMore":false,"records":[
+      {"id":"\(first)","kind":"task","version":1,"deletedAt":null,"value":{"title":"Recovered Task","status":"notStarted"}}]}
+    """))
+
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let cacheDir = directory.appending(path: "cache")
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }
+
+    try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+    let cacheHash = SHA256.hash(data: Data("user-c".utf8)).map { String(format: "%02x", $0) }.joined()
+    try Data("{corrupt-cache".utf8).write(to: cacheDir.appending(path: "\(cacheHash).json"))
+
+    let store = YunleTodoStore(
+      defaults: defaults,
+      vault: MemoryYunleAccount(account("user-c")),
+      client: YunleTodoClient { try await transport.send($0) },
+      pendingDirectory: directory,
+      reminders: TodoReminderScheduler(enabled: false)
+    )
+    store.restore()
+    XCTAssertNil(store.error)
+    XCTAssertFalse(store.hasLoadedCache)
+    XCTAssertTrue(store.tasks.isEmpty)
+
+    let ok = await store.sync()
+    XCTAssertTrue(ok)
+    XCTAssertEqual(store.tasks.map(\.title), ["Recovered Task"])
+    let requests = await transport.requests
+    XCTAssertEqual(requests.compactMap { $0.url?.query }, ["cursor=0&limit=100"])
+  }
+
+  @MainActor
+  func testSyncIfStaleThrottlesRetriesOnErrorAndJoinsInFlightSync() async throws {
+    let transport = TodoTransport()
+    await transport.add((200, #"{"cursor":"1","hasMore":false,"records":[]}"#))
+    await transport.add((200, #"{"cursor":"2","hasMore":false,"records":[]}"#))
+    await transport.add(nil) // triggers failure -> clears freshness gate
+    await transport.add((200, #"{"cursor":"3","hasMore":false,"records":[]}"#))
+
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }
+
+    let store = YunleTodoStore(
+      defaults: defaults,
+      vault: MemoryYunleAccount(account("user-a")),
+      client: YunleTodoClient { try await transport.send($0) },
+      pendingDirectory: directory,
+      reminders: TodoReminderScheduler(enabled: false)
+    )
+
+    let r1 = await store.syncIfStale(maxAge: 30)
+    XCTAssertTrue(r1)
+    var count = await transport.requests.count
+    XCTAssertEqual(count, 1)
+
+    // Within maxAge: skipped without hitting transport
+    let r2 = await store.syncIfStale(maxAge: 30)
+    XCTAssertTrue(r2)
+    count = await transport.requests.count
+    XCTAssertEqual(count, 1)
+
+    // Beyond maxAge: performs sync
+    let r3 = await store.syncIfStale(maxAge: 30, now: .now.addingTimeInterval(31))
+    XCTAssertTrue(r3)
+    count = await transport.requests.count
+    XCTAssertEqual(count, 2)
+
+    // Failed sync should allow immediate retry via syncIfStale
+    let failed = await store.sync()
+    XCTAssertFalse(failed)
+    XCTAssertNotNil(store.error)
+    let r4 = await store.syncIfStale(maxAge: 30)
+    XCTAssertTrue(r4)
+    count = await transport.requests.count
+    XCTAssertEqual(count, 4)
+
+    // Joining an in-flight sync
+    actor Gate {
+      var requestCount = 0
+      private var requestReady: CheckedContinuation<Void, Never>?
+      private var releaseSync: CheckedContinuation<Void, Never>?
+
+      func waitForRequest() async {
+        if requestCount > 0 { return }
+        await withCheckedContinuation { requestReady = $0 }
+      }
+
+      func pauseInTransport() async {
+        requestCount += 1
+        requestReady?.resume()
+        requestReady = nil
+        await withCheckedContinuation { releaseSync = $0 }
+      }
+
+      func resume() {
+        releaseSync?.resume()
+        releaseSync = nil
+      }
+    }
+
+    let gate = Gate()
+    let gatedClient = YunleTodoClient { request in
+      await gate.pauseInTransport()
+      let body = Data(#"{"cursor":"1","hasMore":false,"records":[]}"#.utf8)
+      let resp = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Yunle-Todo-Subject": "user-g"])!
+      return (body, resp)
+    }
+    let gatedStore = YunleTodoStore(
+      defaults: defaults,
+      vault: MemoryYunleAccount(account("user-g")),
+      client: gatedClient,
+      pendingDirectory: directory,
+      reminders: TodoReminderScheduler(enabled: false)
+    )
+    let firstTask = Task { await gatedStore.sync() }
+    await gate.waitForRequest()
+    let secondTask = Task { await gatedStore.syncIfStale(maxAge: 30) }
+    await Task.yield()
+    await gate.resume()
+
+    let firstResult = await firstTask.value
+    let secondResult = await secondTask.value
+    XCTAssertTrue(firstResult)
+    XCTAssertTrue(secondResult)
+    let gatedRequests = await gate.requestCount
+    XCTAssertEqual(gatedRequests, 1)
+  }
+
+  @MainActor
+  func testPostSyncMutationUpdatesDiskCache() async throws {
+    let transport = TodoTransport()
+    await transport.add((200, """
+    {"cursor":"1","hasMore":false,"records":[
+      {"id":"\(first)","kind":"task","version":1,"deletedAt":null,"value":{"title":"Before","status":"notStarted"}}]}
+    """))
+    await transport.add((200, """
+    {"record":{"id":"\(first)","kind":"task","version":2,"deletedAt":null,"value":{"title":"After","status":"notStarted"}}}
+    """))
+
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }
+
+    let store = YunleTodoStore(
+      defaults: defaults,
+      vault: MemoryYunleAccount(account("user-a")),
+      client: YunleTodoClient { try await transport.send($0) },
+      pendingDirectory: directory,
+      reminders: TodoReminderScheduler(enabled: false)
+    )
+    await store.sync()
+
+    let taskID = UUID(uuidString: first)!
+    XCTAssertTrue(store.patchTask(taskID, patch: ["title": .set(.string("After"))]))
+    await store.waitForQueueDrain()
+
+    let offlineClient = YunleTodoClient { _ in throw URLError(.notConnectedToInternet) }
+    let relaunched = YunleTodoStore(
+      defaults: defaults,
+      vault: MemoryYunleAccount(account("user-a")),
+      client: offlineClient,
+      pendingDirectory: directory,
+      reminders: TodoReminderScheduler(enabled: false)
+    )
+    relaunched.restore()
+    XCTAssertTrue(relaunched.hasLoadedCache)
+    XCTAssertEqual(relaunched.tasks.map(\.title), ["After"])
+  }
 }

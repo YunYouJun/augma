@@ -113,6 +113,10 @@ final class HudAppDelegate: NSObject, NSApplicationDelegate {
       self.sessions.perform(.space(action)) { self.openScene?("demo") }
     }
     TodoAttachmentPreviewer.shared.cleanupStaleDirectoriesOnLaunch()
+    captures.todos.restore()
+    if captures.todos.connected {
+      Task { await captures.todos.sync() }
+    }
     workspace.notifications.onOpen = { [weak self] in self?.openModule(.focus) }
     workspace.notifications.activate(installDelegate: false)
     notificationRouter.onFocusOpen = { [weak self] in self?.workspace.notifications.handleOpen() }
@@ -135,7 +139,13 @@ final class HudAppDelegate: NSObject, NSApplicationDelegate {
       object: nil,
       queue: .main
     ) { [weak self] _ in
-      Task { @MainActor [weak self] in self?.captures.todos.handleEnvironmentTimeChange() }
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        self.captures.todos.handleEnvironmentTimeChange()
+        if self.captures.todos.connected {
+          await self.captures.todos.syncIfStale()
+        }
+      }
     })
     todoObservers.append(NotificationCenter.default.addObserver(
       forName: .NSCalendarDayChanged,

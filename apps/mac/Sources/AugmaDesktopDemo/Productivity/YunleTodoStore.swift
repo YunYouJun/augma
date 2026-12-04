@@ -87,10 +87,49 @@ struct TodoDraftSnapshot: Equatable {
   }
 }
 
+private struct TodoCacheSnapshot: Codable, Sendable {
+  static let currentSchemaVersion = 1
+  let schemaVersion: Int
+  let accountUID: String
+  let cursor: String
+  let savedAt: Date
+  let records: [YunleTodoRecord]
+}
+
+private actor TodoCacheWriter {
+  private var latestRevisionByPath: [String: Int] = [:]
+
+  func save(_ snapshot: TodoCacheSnapshot, to url: URL, revision: Int) {
+    let key = url.path
+    guard revision > (latestRevisionByPath[key] ?? -1) else { return }
+    latestRevisionByPath[key] = revision
+    do {
+      let directory = url.deletingLastPathComponent()
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      let data = try JSONEncoder().encode(snapshot)
+      try data.write(to: url, options: [.atomic])
+    } catch {
+      // Cache persistence is best-effort and must never surface errors or block sync.
+    }
+  }
+
+  func remove(at url: URL, revision: Int) {
+    let key = url.path
+    guard revision > (latestRevisionByPath[key] ?? -1) else { return }
+    latestRevisionByPath[key] = revision
+    try? FileManager.default.removeItem(at: url)
+  }
+}
+
 @MainActor
 final class YunleTodoStore: ObservableObject {
+  static let defaultPendingDirectory = WorkspaceFile.defaultURL.deletingLastPathComponent().appending(path: "todo-pending")
+  static let defaultCacheDirectory = WorkspaceFile.defaultURL.deletingLastPathComponent().appending(path: "todo-cache")
+
   @Published private(set) var accountLabel: String?
   @Published private(set) var syncing = false
+  @Published private(set) var hasSynced = false
+  @Published private(set) var hasLoadedCache = false
   @Published private(set) var working = false
   @Published private(set) var draining = false
   @Published private(set) var error: String?
@@ -120,11 +159,11 @@ final class YunleTodoStore: ObservableObject {
   var currentAccountUID: String? { account?.uid }
   var lists: [YunleTodoRecord] { cachedLists }
   var tasks: [YunleTodoRecord] { cachedTasks }
+  var hasInitialData: Bool { hasSynced || hasLoadedCache }
 
   var canRetry: Bool { (queueErrorPaused && !pendingQueue.isEmpty) || pendingFileUnavailable }
   var pendingCount: Int { pendingQueue.count }
 
-  private(set) var hasSynced = false
   private var serverRecords: [UUID: YunleTodoRecord] = [:]
   private var cachedLists: [YunleTodoRecord] = []
   private var cachedTasks: [YunleTodoRecord] = []
@@ -155,6 +194,8 @@ final class YunleTodoStore: ObservableObject {
   private var drainTask: Task<Bool, Never>?
   private var drainTaskID: UUID?
   private var needsResync = false
+  private var lastSyncedAt: Date?
+  private var cacheRevision = 0
   private var pendingFileUnavailable = false
   private var occurrenceSuccessors: [String: UUID] = [:]
   private var pendingNotificationActions: [(taskID: UUID, accountUID: String, reminderISO: String, action: TodoNotificationAction, receivedAt: Date)] = []
@@ -162,16 +203,23 @@ final class YunleTodoStore: ObservableObject {
   private let client: YunleTodoClient
   private let defaults: UserDefaults
   private let pendingDirectory: URL
+  private let cacheDirectory: URL
+  private let cacheWriter = TodoCacheWriter()
 
   init(defaults: UserDefaults = .standard,
        vault: any YunleAccountStorage = YunleAccountKeychain(),
        client: YunleTodoClient? = nil,
-       pendingDirectory: URL = WorkspaceFile.defaultURL.deletingLastPathComponent().appending(path: "todo-pending"),
+       pendingDirectory: URL = YunleTodoStore.defaultPendingDirectory,
+       cacheDirectory: URL? = nil,
        reminders: TodoReminderScheduler? = nil,
        calendar: TodoCalendarService? = nil) {
     self.defaults = defaults
     self.vault = vault
     self.pendingDirectory = pendingDirectory
+    self.cacheDirectory = cacheDirectory
+      ?? (pendingDirectory == Self.defaultPendingDirectory
+        ? Self.defaultCacheDirectory
+        : pendingDirectory.appending(path: "cache"))
     self.reminders = reminders ?? TodoReminderScheduler()
     self.calendar = calendar ?? TodoCalendarService(defaults: defaults)
     self.client = client ?? YunleTodoClient()
@@ -193,9 +241,17 @@ final class YunleTodoStore: ObservableObject {
   }
 
   func disconnect() {
+    let previousUID = account?.uid
     do {
       try vault.remove()
       setAccount(nil, clearNotifications: true)
+      if let previousUID {
+        let url = cacheFile(previousUID)
+        try? FileManager.default.removeItem(at: url)
+        cacheRevision += 1
+        let rev = cacheRevision
+        Task { await cacheWriter.remove(at: url, revision: rev) }
+      }
       error = nil
     } catch { self.error = error.localizedDescription }
   }
@@ -248,6 +304,9 @@ final class YunleTodoStore: ObservableObject {
     retainedUnsavedDrafts.removeAll()
     cursor = "0"
     hasSynced = false
+    hasLoadedCache = false
+    lastSyncedAt = nil
+    cacheRevision += 1
     syncing = false
     TodoAttachmentPreviewer.shared.invalidateSession()
     if clearNotifications {
@@ -258,9 +317,48 @@ final class YunleTodoStore: ObservableObject {
       loadGroups(uid)
       loadListOrder(uid)
       loadOccurrenceSuccessors(uid)
+      loadCache(uid)
       loadPending(uid)
       restoreMigrationFiles(uid)
     }
+  }
+
+  // MARK: - Local Cache Persistence
+
+  private func cacheFile(_ uid: String) -> URL {
+    let name = SHA256.hash(data: Data(uid.utf8)).map { String(format: "%02x", $0) }.joined()
+    return cacheDirectory.appending(path: name).appendingPathExtension("json")
+  }
+
+  private func loadCache(_ uid: String) {
+    let url = cacheFile(uid)
+    guard let data = try? Data(contentsOf: url),
+          let snapshot = try? JSONDecoder().decode(TodoCacheSnapshot.self, from: data),
+          snapshot.schemaVersion == TodoCacheSnapshot.currentSchemaVersion,
+          snapshot.accountUID == uid,
+          Int64(snapshot.cursor) != nil else {
+      return
+    }
+    for record in snapshot.records {
+      mergeServerRecord(record)
+    }
+    cursor = snapshot.cursor
+    hasLoadedCache = true
+    rebuildEffectiveRecords()
+  }
+
+  private func persistCacheSnapshot(for uid: String, expectedRevision: UUID) async {
+    guard expectedRevision == revision, account?.uid == uid, hasSynced || hasLoadedCache else { return }
+    cacheRevision += 1
+    let rev = cacheRevision
+    let snapshot = TodoCacheSnapshot(
+      schemaVersion: TodoCacheSnapshot.currentSchemaVersion,
+      accountUID: uid,
+      cursor: cursor,
+      savedAt: .now,
+      records: Array(serverRecords.values)
+    )
+    await cacheWriter.save(snapshot, to: cacheFile(uid), revision: rev)
   }
 
   // MARK: - Pending Queue Persistence & Drain
@@ -610,6 +708,7 @@ final class YunleTodoStore: ObservableObject {
         }
         rebuildEffectiveRecords()
         reconcileReminders()
+        await persistCacheSnapshot(for: uid, expectedRevision: expectedRevision)
       } catch is CancellationError {
         return false
       } catch let err as YunleTodoError where [400, 409, 413].contains(err.status) {
@@ -764,6 +863,19 @@ final class YunleTodoStore: ObservableObject {
   }
 
   @discardableResult
+  func syncIfStale(maxAge: TimeInterval = 30, now: Date = .now) async -> Bool {
+    restore()
+    guard connected else { return false }
+    if activeSyncTask != nil {
+      return await sync()
+    }
+    if hasSynced, error == nil, let lastSyncedAt, now.timeIntervalSince(lastSyncedAt) < maxAge {
+      return true
+    }
+    return await sync()
+  }
+
+  @discardableResult
   func sync(forceResync: Bool = false) async -> Bool {
     restore()
     if forceResync { needsResync = true }
@@ -807,10 +919,14 @@ final class YunleTodoStore: ObservableObject {
           cursor = next
         } while page.hasMore
         hasSynced = true
+        lastSyncedAt = .now
         succeeded = true
         rebuildEffectiveRecords()
         reconcileReminders()
         processPendingNotificationActions()
+        if let uid = account?.uid {
+          await persistCacheSnapshot(for: uid, expectedRevision: expected)
+        }
       } catch is CancellationError {
         return false
       } catch {
@@ -884,6 +1000,7 @@ final class YunleTodoStore: ObservableObject {
       mergeServerRecord(record)
       rebuildEffectiveRecords()
       reconcileReminders()
+      await persistCacheSnapshot(for: expectedAccountUID, expectedRevision: expectedRevision)
       return .init(destination: .yunleTodo, remoteID: record.id.uuidString.lowercased())
     } catch let error as YunleTodoError where (400..<500).contains(error.status) && error.status != 429 { throw error }
     catch { throw CaptureError.uncertain }

@@ -60,13 +60,13 @@ struct YunleTodoView: View {
       store.restore()
       store.handleEnvironmentTimeChange()
       consumePendingFocus()
-      if store.connected { await store.sync() }
+      if store.connected { await store.syncIfStale() }
       consumePendingFocus()
     }
     .onChange(of: scenePhase) { _, phase in
       if phase == .active {
         store.handleEnvironmentTimeChange()
-        if store.connected { Task { await store.sync() } }
+        if store.connected { Task { await store.syncIfStale() } }
       } else if phase == .background || phase == .inactive {
         _ = store.flushDrafts()
       }
@@ -501,11 +501,36 @@ struct YunleTodoView: View {
 
   @ViewBuilder
   private var syncToolbarButton: some View {
-    let base = Button("同步", systemImage: "arrow.clockwise") {
+    let base = Button {
       Task { await store.sync() }
+    } label: {
+      if presentation == .standaloneWindow {
+        if store.syncing {
+          ProgressView()
+            .controlSize(.small)
+            .frame(width: 16, height: 16)
+        } else {
+          Label("同步", systemImage: "arrow.clockwise")
+        }
+      } else {
+        HStack(spacing: 4) {
+          ZStack {
+            Image(systemName: "arrow.clockwise")
+              .opacity(store.syncing ? 0 : 1)
+            if store.syncing {
+              ProgressView()
+                .controlSize(.mini)
+            }
+          }
+          Text("同步")
+        }
+      }
     }
     .disabled(store.syncing)
-    .help(presentation == .standaloneWindow ? "同步云乐坊待办（⌘R）" : "同步云乐坊待办")
+    .help(store.syncing
+      ? String(appLocalized: "正在同步待办…")
+      : (presentation == .standaloneWindow ? String(appLocalized: "同步云乐坊待办（⌘R）") : String(appLocalized: "同步云乐坊待办")))
+    .accessibilityLabel(store.syncing ? String(appLocalized: "正在同步待办…") : String(appLocalized: "同步"))
     .accessibilityIdentifier("todo-sync-button")
 
     if presentation == .standaloneWindow {

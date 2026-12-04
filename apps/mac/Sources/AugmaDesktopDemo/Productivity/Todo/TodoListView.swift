@@ -524,11 +524,9 @@ struct TodoListView: View {
 
   @ViewBuilder
   private var emptyState: some View {
-    if store.syncing && !store.hasSynced {
-      ProgressView("正在同步待办…")
-    } else if !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+    if !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       ContentUnavailableView.search(text: search)
-    } else if store.hasSynced {
+    } else if store.hasInitialData {
       switch scope {
       case .myDay:
         ContentUnavailableView("专注今天", systemImage: "sun.max", description: Text("从左侧清单或右上角「建议」中挑选今天的待办。"))
