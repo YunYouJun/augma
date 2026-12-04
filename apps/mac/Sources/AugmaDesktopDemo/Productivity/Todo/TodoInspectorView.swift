@@ -1009,6 +1009,7 @@ struct TodoInspectorView: View {
       .padding(.horizontal, 14)
       .padding(.vertical, 10)
     }
+    .background(.bar)
   }
 
   // MARK: - Draft Synchronization & Helpers

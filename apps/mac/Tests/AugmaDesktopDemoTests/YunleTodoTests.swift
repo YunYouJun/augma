@@ -1,4 +1,6 @@
+import AppKit
 import CryptoKit
+import SwiftUI
 import UserNotifications
 import XCTest
 @testable import AugmaDesktopDemo
@@ -921,5 +923,65 @@ extension YunleTodoTests {
     XCTAssertTrue(synced)
     XCTAssertTrue(store.canRetry)
     XCTAssertEqual(store.pendingCount, 1)
+  }
+
+  @MainActor
+  func testStandaloneWindowDoesNotOverflowHorizontally() async throws {
+    let transport = TodoTransport()
+    let listID = first
+    let taskID = second
+    let longListTitle = String(repeating: "下班后想做的一百件事", count: 4)
+    await transport.setResponder { request in
+      if request.url?.path.contains("mutations") == true {
+        return (200, #"{"record":{"id":"\#(taskID)","kind":"task","version":1,"deletedAt":null,"value":{"title":"20261201-1041"}}}"#)
+      }
+      return (200, """
+      {"cursor":"1","hasMore":false,"records":[
+        {"id":"\(listID)","kind":"list","version":1,"deletedAt":null,"value":{"displayName":"\(longListTitle)"}},
+        {"id":"\(taskID)","kind":"task","version":1,"deletedAt":null,"value":{"title":"20261201-1041","listId":"\(listID)"}}
+      ]}
+      """)
+    }
+
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer {
+      try? FileManager.default.removeItem(at: directory)
+      defaults.removePersistentDomain(forName: suite)
+    }
+
+    let client = YunleTodoClient { try await transport.send($0) }
+    let store = YunleTodoStore(
+      defaults: defaults,
+      vault: MemoryYunleAccount(account("user-layout")),
+      client: client,
+      pendingDirectory: directory,
+      reminders: TodoReminderScheduler(enabled: false)
+    )
+    store.restore()
+    await store.sync()
+    XCTAssertTrue(store.connected)
+
+    for width in [CGFloat(960), CGFloat(1020)] {
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: width, height: 660),
+        styleMask: [.titled, .closable, .resizable],
+        backing: .buffered,
+        defer: false
+      )
+      let host = NSHostingView(rootView: YunleTodoView(store: store, presentation: .standaloneWindow))
+      window.contentView = host
+      window.layoutIfNeeded()
+      try await Task.sleep(for: .milliseconds(50))
+      window.layoutIfNeeded()
+
+      XCTAssertLessThanOrEqual(host.fittingSize.width, width + 1, "Standalone window fitting width overflowed at \(width)pt")
+      if let splitHost = host.subviews.first {
+        XCTAssertGreaterThanOrEqual(splitHost.frame.minX, -0.5, "Split view clipped on the left at \(width)pt: \(splitHost.frame)")
+        XCTAssertLessThanOrEqual(splitHost.frame.maxX, host.frame.width + 0.5, "Split view clipped on the right at \(width)pt: \(splitHost.frame)")
+      }
+      window.contentView = nil
+    }
   }
 }

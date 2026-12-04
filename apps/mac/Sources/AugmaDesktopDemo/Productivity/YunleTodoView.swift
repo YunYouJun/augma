@@ -269,7 +269,6 @@ struct YunleTodoView: View {
         .navigationSplitViewColumnWidth(min: 196, ideal: 224, max: 268)
     } detail: {
       todoList(now: now)
-        .frame(minWidth: 320)
         .navigationTitle(scopeTitle)
         .navigationSubtitle(scopeSubtitle(now: now))
         .searchable(text: $search, placement: .toolbar, prompt: Text("搜索标题、备注、子步骤或附件"))
@@ -1136,7 +1135,7 @@ private struct TodoPresentationFrameModifier: ViewModifier {
   func body(content: Content) -> some View {
     if presentation == .standaloneWindow {
       content
-        .frame(minWidth: 780, minHeight: 520)
+        .frame(minWidth: 960, minHeight: 520)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("yunle-todos-window")
     } else {
