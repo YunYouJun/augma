@@ -142,7 +142,10 @@ final class YunleTodoStore: ObservableObject {
   @Published private(set) var listGroups: [TodoListGroup] = []
   @Published private(set) var currentDayKey: String = TodoDateCoding.localDayString(for: .now)
   @Published private(set) var currentDayStart: Date = Calendar.current.startOfDay(for: .now)
+  @Published private(set) var lastSyncedAt: Date?
   @Published var pendingFocusTaskID: UUID?
+  @Published var pendingFocusScope: TodoScope?
+  @Published var pendingShowAbout = false
   @Published var undoRecurringBanner: TodoRecurringUndoBanner?
 
   /// Persistent default list ID for Quick Capture (`YunleCaptureControls`).
@@ -194,7 +197,6 @@ final class YunleTodoStore: ObservableObject {
   private var drainTask: Task<Bool, Never>?
   private var drainTaskID: UUID?
   private var needsResync = false
-  private var lastSyncedAt: Date?
   private var cacheRevision = 0
   private var pendingFileUnavailable = false
   private var occurrenceSuccessors: [String: UUID] = [:]
@@ -301,6 +303,7 @@ final class YunleTodoStore: ObservableObject {
     occurrenceSuccessors = [:]
     pendingNotificationActions = []
     undoRecurringBanner = nil
+    pendingFocusScope = nil
     retainedUnsavedDrafts.removeAll()
     cursor = "0"
     hasSynced = false

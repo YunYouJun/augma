@@ -109,6 +109,7 @@ struct YunleTodoClient: Sendable {
   #else
   static let api = URL(string: "https://todo-api.yunle.fun")!
   #endif
+  static let web = URL(string: "https://todo.yunle.fun")!
   var transport: @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
   init(transport: (@Sendable (URLRequest) async throws -> (Data, URLResponse))? = nil) {

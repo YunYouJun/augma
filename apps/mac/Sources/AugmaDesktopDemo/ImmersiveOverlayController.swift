@@ -54,6 +54,8 @@ final class ImmersiveOverlayController: NSObject {
   private let todos: YunleTodoStore
   private let openStandaloneTodos: () -> Void
   private let menuBarShelf: MenuBarShelfStore
+  private let immersiveShortcut: ImmersiveShortcutStore
+  private let panelLayouts: ImmersivePanelLayoutStore
   private var interactiveRegions: [CGRect] = []
   private var globalMouseMonitor: Any?
   private var localMouseMonitor: Any?
@@ -67,6 +69,8 @@ final class ImmersiveOverlayController: NSObject {
   init(model: HudModel, workspace: WorkspaceStore, todos: YunleTodoStore, commands: WorkspaceCommands,
        monitor: SystemMonitorStore, weather: WeatherStore, preferences: NativePreferencesStore, audio: NativeAudioStore,
        maps: NativeMapStore, camera: NativeCameraStore, dock: NativeDockStore, menuBarShelf: MenuBarShelfStore,
+       immersiveShortcut: ImmersiveShortcutStore,
+       panelLayouts: ImmersivePanelLayoutStore = ImmersivePanelLayoutStore(),
        openStandaloneTodos: @escaping () -> Void = {}) {
     self.model = model
     self.workspace = workspace
@@ -80,6 +84,8 @@ final class ImmersiveOverlayController: NSObject {
     self.camera = camera
     self.dock = dock
     self.menuBarShelf = menuBarShelf
+    self.immersiveShortcut = immersiveShortcut
+    self.panelLayouts = panelLayouts
     self.openStandaloneTodos = openStandaloneTodos
     super.init()
     menuBarShelf.onExitImmersive = { [weak self] in self?.stop() }
@@ -124,8 +130,10 @@ final class ImmersiveOverlayController: NSObject {
     if preferences.showsClock { makeChrome(.clock, screen: screen, content: ImmersiveClockView()) }
     makeChrome(.system, screen: screen, content: ImmersiveSystemCorner(
       session: session, preferences: preferences, model: model, notices: session.notifications,
+      immersiveShortcut: immersiveShortcut,
       select: { [weak self] in self?.select($0) },
-      toggleInteraction: { [weak self] in self?.toggleInteraction() }, exit: { [weak self] in self?.stop() }
+      toggleInteraction: { [weak self] in self?.toggleInteraction() }, exit: { [weak self] in self?.stop() },
+      hide: { [weak self] in self?.hide() }
     ))
     makeChrome(.dock, screen: screen, content: ImmersiveDockView(
       session: session, preferences: preferences, camera: camera, dock: dock, todos: todos,
@@ -165,7 +173,8 @@ final class ImmersiveOverlayController: NSObject {
     updateScreenFrames()
     presentation.show(windows: presentationWindows, reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) { playsLinkStart in
       canvas.contentView = NSHostingView(rootView: ImmersiveCanvasView(
-        session: session, preferences: preferences, menuBarShelf: menuBarShelf, workspace: workspace, todos: todos, commands: commands,
+        session: session, preferences: preferences, menuBarShelf: menuBarShelf, panelLayouts: panelLayouts,
+        workspace: workspace, todos: todos, commands: commands,
         monitor: monitor, weather: weather, audio: audio, maps: maps, camera: camera,
         playsLinkStart: playsLinkStart,
         openStandaloneTodos: openStandaloneTodos,

@@ -64,10 +64,13 @@ final class HudAppDelegate: NSObject, NSApplicationDelegate {
   private var capturePanel: HudPanel?
   private var terminationSignal: DispatchSourceSignal?
   private var pendingImmersiveReveal = false
+  let immersivePanelLayouts = ImmersivePanelLayoutStore()
   private lazy var immersiveOverlay = ImmersiveOverlayController(
     model: model, workspace: workspace, todos: captures.todos, commands: commands,
     monitor: monitor, weather: weather, preferences: preferences, audio: audio,
     maps: maps, camera: camera, dock: dock, menuBarShelf: menuBarShelf,
+    immersiveShortcut: immersiveShortcut,
+    panelLayouts: immersivePanelLayouts,
     openStandaloneTodos: { [weak self] in
       self?.openStandaloneTodosFromImmersive()
     }

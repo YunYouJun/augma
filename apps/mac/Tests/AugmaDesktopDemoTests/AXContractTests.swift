@@ -332,6 +332,7 @@ final class AXContractTests: XCTestCase {
       ("codex-storage-confirm", "button", ["press"], "write", "panel:cleanup", false),
       ("disk-usage-choose", "button", ["press"], "write", "panel:storage-analysis", false),
       ("immersive-voice", "button", ["press"], "write", "immersive", true),
+      ("immersive-hide", "button", ["press"], "write", "immersive", true),
       ("immersive-system-menu", "menuButton", ["press"], "write", "immersive", false),
       ("native-notifications-clear", "button", ["press"], "write", "panel:notifications", false),
       ("native-device-connect", "button", ["press"], "write", "panel:device", false),

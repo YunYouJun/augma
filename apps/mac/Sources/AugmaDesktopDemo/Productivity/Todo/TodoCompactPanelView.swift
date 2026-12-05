@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct TodoCompactPanelView: View {
@@ -8,6 +9,7 @@ struct TodoCompactPanelView: View {
   @State private var search = ""
   @State private var showingSearch = false
   @State private var showingSuggestions = false
+  @State private var showingAbout = false
   @State private var expandedTaskID: UUID?
   @State private var deletingRecord: YunleTodoRecord?
   @FocusState private var quickAddFocused: Bool
@@ -19,6 +21,35 @@ struct TodoCompactPanelView: View {
     (.all, "全部", "checklist"),
     (.inbox, "收集箱", "tray"),
   ]
+
+  struct ListMenuGroupSection: Identifiable, Equatable {
+    let group: TodoListGroup
+    let lists: [YunleTodoRecord]
+    var id: String { group.id }
+  }
+
+  static func listMenuSections(
+    groups: [TodoListGroup],
+    lists: [YunleTodoRecord]
+  ) -> (grouped: [ListMenuGroupSection], ungrouped: [YunleTodoRecord]) {
+    let groupIDs = Set(groups.map(\.id))
+    let grouped = groups.compactMap { group -> ListMenuGroupSection? in
+      let members = lists.filter { $0.listGroupInfo?.id == group.id }
+      return members.isEmpty ? nil : ListMenuGroupSection(group: group, lists: members)
+    }
+    let ungrouped = lists.filter { list in
+      guard let groupID = list.listGroupInfo?.id else { return true }
+      return !groupIDs.contains(groupID)
+    }
+    return (grouped, ungrouped)
+  }
+
+  static func sanitizedScope(_ scope: TodoScope, lists: [YunleTodoRecord], hasInitialData: Bool) -> TodoScope {
+    guard case .list(let id) = scope, hasInitialData, !lists.contains(where: { $0.id == id }) else {
+      return scope
+    }
+    return .myDay
+  }
 
   var body: some View {
     Group {
@@ -43,7 +74,14 @@ struct TodoCompactPanelView: View {
         expandedTaskID = nil
         search = ""
         showingSearch = false
+        scope = .myDay
       }
+    }
+    .onChange(of: store.lists.map(\.id)) { _, _ in
+      scope = Self.sanitizedScope(scope, lists: store.lists, hasInitialData: store.hasInitialData)
+    }
+    .onChange(of: store.hasInitialData) { _, _ in
+      scope = Self.sanitizedScope(scope, lists: store.lists, hasInitialData: store.hasInitialData)
     }
     .confirmationDialog(
       "确认删除？",
@@ -94,6 +132,22 @@ struct TodoCompactPanelView: View {
         Button("在独立窗口打开", systemImage: "macwindow", action: onOpenStandalone)
           .buttonStyle(.bordered)
           .accessibilityIdentifier("todo-compact-open-standalone")
+        HStack(spacing: 12) {
+          Button("打开网页版（todo.yunle.fun）", systemImage: "globe") {
+            NSWorkspace.shared.open(YunleTodoClient.web)
+          }
+          Button("关于云乐坊待办", systemImage: "info.circle") {
+            showingAbout = true
+          }
+          .popover(isPresented: $showingAbout, arrowEdge: .bottom) {
+            TodoAboutView(store: store, showsCloseButton: false) {
+              showingAbout = false
+            }
+          }
+        }
+        .buttonStyle(.borderless)
+        .controlSize(.small)
+        .foregroundStyle(.secondary)
       }
       .padding(16)
     }
@@ -261,6 +315,9 @@ struct TodoCompactPanelView: View {
             }
             .buttonStyle(.plain)
           }
+          if !store.lists.isEmpty {
+            listPickerMenu(now: now)
+          }
         }
       }
 
@@ -301,14 +358,123 @@ struct TodoCompactPanelView: View {
       .help(store.syncing ? String(appLocalized: "正在同步待办…") : String(appLocalized: "同步云乐坊待办"))
       .accessibilityLabel(store.syncing ? String(appLocalized: "正在同步待办…") : String(appLocalized: "同步"))
 
-      Button("在独立窗口打开", systemImage: "macwindow", action: onOpenStandalone)
+      Button("在独立窗口打开", systemImage: "macwindow", action: openStandalonePreservingScope)
         .labelStyle(.iconOnly)
         .buttonStyle(.borderless)
         .help("在独立窗口打开云乐坊待办（⌥⌘T）")
         .accessibilityIdentifier("todo-compact-open-standalone")
+
+      Menu {
+        Button("打开网页版（todo.yunle.fun）", systemImage: "globe") {
+          NSWorkspace.shared.open(YunleTodoClient.web)
+        }
+        Divider()
+        Button("关于云乐坊待办…", systemImage: "info.circle") {
+          showingAbout = true
+        }
+      } label: {
+        Image(systemName: "ellipsis.circle")
+      }
+      .menuStyle(.borderlessButton)
+      .menuIndicator(.hidden)
+      .fixedSize()
+      .help("更多待办操作")
+      .accessibilityLabel("更多待办操作")
+      .accessibilityIdentifier("todo-compact-more-menu")
+      .popover(isPresented: $showingAbout, arrowEdge: .bottom) {
+        TodoAboutView(store: store, showsCloseButton: false) {
+          showingAbout = false
+        }
+      }
     }
     .padding(.horizontal, 12)
     .padding(.vertical, 8)
+  }
+
+  private func openStandalonePreservingScope() {
+    store.pendingFocusTaskID = nil
+    store.pendingFocusScope = scope
+    onOpenStandalone()
+  }
+
+  @ViewBuilder
+  private func listPickerMenu(now: Date) -> some View {
+    let activeList: YunleTodoRecord? = {
+      guard case .list(let id) = scope else { return nil }
+      return store.lists.first(where: { $0.id == id })
+    }()
+    let sections = Self.listMenuSections(groups: store.listGroups, lists: store.lists)
+
+    Menu {
+      ForEach(sections.grouped) { section in
+        Section(section.group.name) {
+          ForEach(section.lists) { list in
+            listMenuItem(list, now: now)
+          }
+        }
+      }
+      if !sections.ungrouped.isEmpty {
+        if !sections.grouped.isEmpty {
+          Divider()
+        }
+        ForEach(sections.ungrouped) { list in
+          listMenuItem(list, now: now)
+        }
+      }
+      Divider()
+      Button("在完整窗口管理清单", systemImage: "macwindow") {
+        openStandalonePreservingScope()
+      }
+    } label: {
+      HStack(spacing: 4) {
+        if let activeList {
+          Image(systemName: activeList.listIconPreset.symbolName)
+            .font(.caption2)
+            .foregroundStyle(activeList.listColorPreset.color)
+          Text(verbatim: activeList.title)
+            .font(.caption.weight(.semibold))
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(maxWidth: 140, alignment: .leading)
+          let count = store.openCount(for: .list(activeList.id), now: now)
+          if count > 0 {
+            Text("\(count)")
+              .font(.caption2.monospacedDigit())
+              .foregroundStyle(Color.primary)
+          }
+        } else {
+          Image(systemName: "list.bullet")
+            .font(.caption2)
+          Text(NativeLocalization.string("清单"))
+            .font(.caption.weight(.regular))
+        }
+        Image(systemName: "chevron.down")
+          .font(.system(size: 8, weight: .semibold))
+          .foregroundStyle(.secondary)
+      }
+      .padding(.horizontal, 8)
+      .padding(.vertical, 5)
+      .background(
+        activeList.map { $0.listColorPreset.color.opacity(0.18) } ?? Color.secondary.opacity(0.1),
+        in: Capsule()
+      )
+    }
+    .menuStyle(.borderlessButton)
+    .menuIndicator(.hidden)
+    .fixedSize()
+    .help("切换待办清单")
+    .accessibilityIdentifier("todo-compact-list-picker")
+  }
+
+  private func listMenuItem(_ list: YunleTodoRecord, now: Date) -> some View {
+    let count = store.openCount(for: .list(list.id), now: now)
+    let isSelected = scope == .list(list.id)
+    let title = count > 0 ? "\(list.title) (\(count))" : list.title
+    return Button {
+      scope = .list(list.id)
+    } label: {
+      Label(title, systemImage: isSelected ? "checkmark" : list.listIconPreset.symbolName)
+    }
   }
 
   private func compactTaskCard(_ record: YunleTodoRecord, searchHint: String?, now: Date) -> some View {
@@ -424,6 +590,7 @@ struct TodoCompactPanelView: View {
         Spacer()
 
         Button("在完整窗口查看") {
+          store.pendingFocusScope = nil
           store.pendingFocusTaskID = record.id
           onOpenStandalone()
         }

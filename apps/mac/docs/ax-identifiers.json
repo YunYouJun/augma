@@ -424,9 +424,19 @@
       "declaredVia": "accessibilityIdentifier"
     },
     {
+      "id": "immersive-hide",
+      "source": "AugmaDesktopDemo/Immersive/ImmersiveChromeViews.swift",
+      "declaredVia": "NativeOrbButton(identifier:)"
+    },
+    {
       "id": "immersive-notifications",
       "source": "AugmaDesktopDemo/Immersive/ImmersiveChromeViews.swift",
       "declaredVia": "NativeOrbButton(identifier:)"
+    },
+    {
+      "id": "immersive-panel-layout",
+      "source": "AugmaDesktopDemo/Immersive/ImmersivePanelSnapOverlay.swift",
+      "declaredVia": "accessibilityIdentifier"
     },
     {
       "id": "immersive-settings",
@@ -816,6 +826,16 @@
     {
       "id": "todo-account-menu",
       "source": "AugmaDesktopDemo/Productivity/YunleTodoView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "id": "todo-compact-list-picker",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoCompactPanelView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "id": "todo-compact-more-menu",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoCompactPanelView.swift",
       "declaredVia": "accessibilityIdentifier"
     },
     {

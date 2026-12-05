@@ -68,6 +68,13 @@ struct ImmersiveDockView: View {
             Button("在独立窗口打开", systemImage: "macwindow") {
               openStandaloneTodos()
             }
+            Button("打开网页版（todo.yunle.fun）", systemImage: "globe") {
+              NSWorkspace.shared.open(YunleTodoClient.web)
+            }
+            Button("关于云乐坊待办…", systemImage: "info.circle") {
+              todos.pendingShowAbout = true
+              openStandaloneTodos()
+            }
             Divider()
           }
           Menu("选项") {

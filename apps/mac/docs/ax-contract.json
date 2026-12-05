@@ -3482,6 +3482,76 @@
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Productivity/Todo/TodoCompactPanelView.swift",
       "notes": "Open standalone YunLeFun Todo window from Immersive compact panel."
+    },
+    {
+      "id": "todo-compact-list-picker",
+      "role": "menuButton",
+      "label": "清单",
+      "scene": "panel:todo",
+      "actions": [
+        "press"
+      ],
+      "access": "write",
+      "preconditions": [],
+      "disabledWhen": null,
+      "idempotent": true,
+      "reviewed": false,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoCompactPanelView.swift",
+      "notes": "Custom list/group switcher menu in Immersive compact Todo panel."
+    },
+    {
+      "id": "todo-compact-more-menu",
+      "role": "menuButton",
+      "label": "更多待办操作",
+      "scene": "panel:todo",
+      "actions": [
+        "press"
+      ],
+      "access": "write",
+      "preconditions": [],
+      "disabledWhen": null,
+      "idempotent": false,
+      "reviewed": false,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoCompactPanelView.swift",
+      "notes": "More actions menu (Web App link and About YunLeFun Todo) in Immersive compact Todo panel."
+    },
+    {
+      "id": "immersive-hide",
+      "role": "button",
+      "label": "隐藏沉浸界面",
+      "scene": "immersive",
+      "actions": [
+        "press"
+      ],
+      "access": "write",
+      "preconditions": [],
+      "disabledWhen": null,
+      "idempotent": true,
+      "reviewed": true,
+      "declaredVia": "NativeOrbButton(identifier:)",
+      "source": "AugmaDesktopDemo/Immersive/ImmersiveChromeViews.swift",
+      "notes": "隐藏整个沉浸界面并保留当前状态，可通过快捷键或菜单栏再次唤起。"
+    },
+    {
+      "id": "immersive-panel-layout",
+      "role": "button",
+      "label": "面板布局",
+      "scene": "immersive",
+      "actions": [
+        "press"
+      ],
+      "access": "write",
+      "preconditions": [
+        "control is enabled"
+      ],
+      "disabledWhen": "!hasAnyCustomPlacement",
+      "idempotent": false,
+      "reviewed": false,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/Immersive/ImmersivePanelSnapOverlay.swift",
+      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
     }
   ]
 }

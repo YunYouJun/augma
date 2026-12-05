@@ -358,6 +358,12 @@ final class TodoEngineTests: XCTestCase {
       XCTAssertEqual(String(appLocalized: "合并到收集箱…"), "Merge into Inbox…")
       XCTAssertEqual(String(appLocalized: "移入收集箱并删除清单"), "Move to Inbox and Delete List")
       XCTAssertEqual(String(appLocalized: "收集箱已清空"), "Inbox Is Empty")
+      XCTAssertEqual(String(appLocalized: "切换待办清单"), "Switch Task List")
+      XCTAssertEqual(String(appLocalized: "在完整窗口管理清单"), "Manage Lists in Full Window")
+      XCTAssertEqual(String(appLocalized: "打开网页版（todo.yunle.fun）"), "Open Web App (todo.yunle.fun)")
+      XCTAssertEqual(String(appLocalized: "关于云乐坊待办…"), "About YunLeFun Todo…")
+      XCTAssertEqual(String(appLocalized: "服务接口"), "API Endpoint")
+      XCTAssertEqual(String(appLocalized: "切换智能视图"), "Switch Smart Views")
     }
     NativeLocalization.$context.withValue(.init(language: "ja-JP", resources: localizationResources)) {
       XCTAssertEqual(TodoSortField.importance.title, "重要度")
@@ -369,6 +375,12 @@ final class TodoEngineTests: XCTestCase {
       XCTAssertEqual(String(appLocalized: "合并到收集箱…"), "インボックスへ統合…")
       XCTAssertEqual(String(appLocalized: "移入收集箱并删除清单"), "インボックスへ移動してリストを削除")
       XCTAssertEqual(String(appLocalized: "收集箱已清空"), "インボックスは空です")
+      XCTAssertEqual(String(appLocalized: "切换待办清单"), "タスクリストを切り替え")
+      XCTAssertEqual(String(appLocalized: "在完整窗口管理清单"), "フルウィンドウでリストを管理")
+      XCTAssertEqual(String(appLocalized: "打开网页版（todo.yunle.fun）"), "Web 版を開く（todo.yunle.fun）")
+      XCTAssertEqual(String(appLocalized: "关于云乐坊待办…"), "YunLeFun Todo について…")
+      XCTAssertEqual(String(appLocalized: "服务接口"), "API エンドポイント")
+      XCTAssertEqual(String(appLocalized: "切换智能视图"), "スマートビューを切り替え")
     }
     NativeLocalization.$context.withValue(.init(language: "zh-CN", resources: localizationResources)) {
       XCTAssertEqual(TodoSortField.importance.title, "重要性")
@@ -377,6 +389,12 @@ final class TodoEngineTests: XCTestCase {
       XCTAssertEqual(String(appLocalized: "合并到收集箱…"), "合并到收集箱…")
       XCTAssertEqual(String(appLocalized: "移入收集箱并删除清单"), "移入收集箱并删除清单")
       XCTAssertEqual(String(appLocalized: "收集箱已清空"), "收集箱已清空")
+      XCTAssertEqual(String(appLocalized: "切换待办清单"), "切换待办清单")
+      XCTAssertEqual(String(appLocalized: "在完整窗口管理清单"), "在完整窗口管理清单")
+      XCTAssertEqual(String(appLocalized: "打开网页版（todo.yunle.fun）"), "打开网页版（todo.yunle.fun）")
+      XCTAssertEqual(String(appLocalized: "关于云乐坊待办…"), "关于云乐坊待办…")
+      XCTAssertEqual(String(appLocalized: "服务接口"), "服务接口")
+      XCTAssertEqual(String(appLocalized: "切换智能视图"), "切换智能视图")
     }
   }
 
@@ -1585,6 +1603,89 @@ final class TodoEngineTests: XCTestCase {
     XCTAssertEqual(YunleTodoView.focusScope(for: inboxTask, records: records), .inbox)
     XCTAssertEqual(YunleTodoView.focusScope(for: deletedListTask, records: records), .all)
     XCTAssertEqual(YunleTodoView.focusScope(for: missingListTask, records: records), .all)
+  }
+
+  func testCompactPanelListMenuSectionsPreserveGroupOrderAndIncludeOrphanedLists() {
+    let group1 = TodoListGroup(id: "g1", name: "Work", order: 0, isExpanded: true)
+    let emptyGroup = TodoListGroup(id: "g-empty", name: "Empty", order: 1, isExpanded: true)
+    let group2 = TodoListGroup(id: "g2", name: "Life", order: 2, isExpanded: false)
+
+    let workList = YunleTodoRecord(
+      id: UUID(),
+      kind: .list,
+      version: 1,
+      value: ["title": .string("Augma"), "group": group1.groupJSON],
+      deletedAt: nil
+    )
+    let lifeList = YunleTodoRecord(
+      id: UUID(),
+      kind: .list,
+      version: 1,
+      value: ["title": .string("Errands"), "group": group2.groupJSON],
+      deletedAt: nil
+    )
+    let ungroupedList = YunleTodoRecord(
+      id: UUID(),
+      kind: .list,
+      version: 1,
+      value: ["title": .string("General")],
+      deletedAt: nil
+    )
+    let orphanedList = YunleTodoRecord(
+      id: UUID(),
+      kind: .list,
+      version: 1,
+      value: ["title": .string("Orphaned"), "group": .object(["id": .string("missing-group"), "name": .string("Old")])],
+      deletedAt: nil
+    )
+
+    let sections = TodoCompactPanelView.listMenuSections(
+      groups: [group1, emptyGroup, group2],
+      lists: [workList, lifeList, ungroupedList, orphanedList]
+    )
+
+    XCTAssertEqual(sections.grouped.map(\.id), ["g1", "g2"])
+    XCTAssertEqual(sections.grouped.first?.lists.map(\.id), [workList.id])
+    XCTAssertEqual(sections.grouped.last?.lists.map(\.id), [lifeList.id])
+    XCTAssertEqual(sections.ungrouped.map(\.id), [ungroupedList.id, orphanedList.id])
+  }
+
+  func testCompactPanelSanitizedScopePreservesPreloadAndResetsDeletedList() {
+    let validList = YunleTodoRecord(
+      id: UUID(),
+      kind: .list,
+      version: 1,
+      value: ["title": .string("Projects")],
+      deletedAt: nil
+    )
+    let removedListID = UUID()
+
+    XCTAssertEqual(TodoCompactPanelView.sanitizedScope(.important, lists: [], hasInitialData: true), .important)
+    XCTAssertEqual(TodoCompactPanelView.sanitizedScope(.list(validList.id), lists: [validList], hasInitialData: true), .list(validList.id))
+    XCTAssertEqual(TodoCompactPanelView.sanitizedScope(.list(removedListID), lists: [], hasInitialData: false), .list(removedListID))
+    XCTAssertEqual(TodoCompactPanelView.sanitizedScope(.list(removedListID), lists: [validList], hasInitialData: true), .myDay)
+  }
+
+  func testStandalonePendingScopeResolutionHandlesSmartScopesCachedAndSyncedLists() {
+    let validListID = UUID()
+    let deletedListID = UUID()
+    let missingListID = UUID()
+
+    let records: [UUID: YunleTodoRecord] = [
+      validListID: YunleTodoRecord(id: validListID, kind: .list, version: 1, value: ["title": .string("Work")], deletedAt: nil),
+      deletedListID: YunleTodoRecord(id: deletedListID, kind: .list, version: 2, value: ["title": .string("Old")], deletedAt: "2026-12-01T00:00:00Z"),
+    ]
+
+    XCTAssertEqual(YunleTodoView.resolvedPendingScope(.planned, records: [:], hasSynced: false), .planned)
+    XCTAssertEqual(YunleTodoView.resolvedPendingScope(.inbox, records: [:], hasSynced: false), .inbox)
+    XCTAssertEqual(YunleTodoView.resolvedPendingScope(.list(validListID), records: records, hasSynced: false), .list(validListID))
+    XCTAssertNil(YunleTodoView.resolvedPendingScope(.list(missingListID), records: records, hasSynced: false))
+    XCTAssertEqual(YunleTodoView.resolvedPendingScope(.list(missingListID), records: records, hasSynced: true), .all)
+    XCTAssertEqual(YunleTodoView.resolvedPendingScope(.list(deletedListID), records: records, hasSynced: true), .all)
+  }
+
+  func testYunleTodoWebURLPointsToTodoYunleFun() {
+    XCTAssertEqual(YunleTodoClient.web.absoluteString, "https://todo.yunle.fun")
   }
 
   private func makeTestPNG(width: Int, height: Int) -> Data {

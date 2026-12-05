@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct WorkspaceMenuCommands: Commands {
@@ -7,8 +8,22 @@ struct WorkspaceMenuCommands: Commands {
     CommandMenu(String(appLocalized: "日常")) {
       Button(String(appLocalized: "快速记录")) { setup(); appDelegate.showQuickCapture() }
         .keyboardShortcut("n", modifiers: [.command, .shift])
-      Button(String(appLocalized: "打开云乐坊待办")) { appDelegate.captures.openDestination(.yunleTodo) }
-        .keyboardShortcut("t", modifiers: [.command, .option])
+      Menu(String(appLocalized: "云乐坊待办")) {
+        Button(String(appLocalized: "打开云乐坊待办")) { appDelegate.captures.openDestination(.yunleTodo) }
+          .keyboardShortcut("t", modifiers: [.command, .option])
+        Button(String(appLocalized: "同步待办")) {
+          Task { await appDelegate.captures.todos.sync() }
+        }
+        .disabled(!appDelegate.captures.todos.connected || appDelegate.captures.todos.syncing)
+        Button(String(appLocalized: "打开网页版（todo.yunle.fun）")) {
+          NSWorkspace.shared.open(YunleTodoClient.web)
+        }
+        Divider()
+        Button(String(appLocalized: "关于云乐坊待办…")) {
+          appDelegate.captures.todos.pendingShowAbout = true
+          appDelegate.captures.openDestination(.yunleTodo)
+        }
+      }
       Button(String(appLocalized: "快捷指令")) { setup(); appDelegate.showCommands() }
         .keyboardShortcut("k", modifiers: .command)
       Button(String(appLocalized: "专注计时")) { setup(); appDelegate.openModule(.focus) }

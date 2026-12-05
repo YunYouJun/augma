@@ -356,6 +356,11 @@ const CURATION = {
   }),
   'disk-usage-choose': curated({ label: '选择目录', notes: '打开系统目录选择器；需要用户选择。' }),
   'immersive-voice': curated({ label: '语音助手', idempotent: true, notes: '打开语音助手面板。' }),
+  'immersive-hide': curated({
+    label: '隐藏沉浸界面',
+    idempotent: true,
+    notes: '隐藏整个沉浸界面并保留当前状态，可通过快捷键或菜单栏再次唤起。',
+  }),
   'immersive-system-menu': curated({
     label: '系统菜单',
     role: 'menuButton',

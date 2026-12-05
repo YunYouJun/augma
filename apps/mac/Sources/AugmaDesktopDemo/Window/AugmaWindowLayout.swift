@@ -65,6 +65,7 @@ struct AugmaWindowLayout<Content: View>: View {
         Spacer()
         ImmersiveSystemCorner(
           session: model, preferences: preferences, model: appDelegate.model, notices: model.notifications,
+          immersiveShortcut: appDelegate.immersiveShortcut,
           select: select, toggleInteraction: {}, exit: { appDelegate.enterImmersive(model) },
           immersive: false, switchLayout: switchLayout
         )

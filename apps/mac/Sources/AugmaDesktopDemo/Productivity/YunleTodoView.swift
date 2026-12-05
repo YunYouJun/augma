@@ -22,6 +22,7 @@ struct YunleTodoView: View {
   @State private var plannedFilter: TodoPlannedFilter = .all
 
   @State private var showingSuggestions = false
+  @State private var showingAbout = false
   @State private var choosingBackup = false
   @State private var importingGroupConfig = false
   @State private var configExportError: String?
@@ -60,8 +61,10 @@ struct YunleTodoView: View {
       store.restore()
       store.handleEnvironmentTimeChange()
       consumePendingFocus()
+      consumePendingAbout()
       if store.connected { await store.syncIfStale() }
       consumePendingFocus()
+      consumePendingAbout()
     }
     .onChange(of: scenePhase) { _, phase in
       if phase == .active {
@@ -83,8 +86,17 @@ struct YunleTodoView: View {
     .onChange(of: store.pendingFocusTaskID) { _, _ in
       consumePendingFocus()
     }
+    .onChange(of: store.pendingFocusScope) { _, _ in
+      consumePendingFocus()
+    }
+    .onChange(of: store.hasLoadedCache) { _, _ in
+      consumePendingFocus()
+    }
     .onChange(of: store.hasSynced) { _, _ in
       consumePendingFocus()
+    }
+    .onChange(of: store.pendingShowAbout) { _, _ in
+      consumePendingAbout()
     }
     .onChange(of: selectedTaskID) { _, newID in
       if newID != nil {
@@ -110,6 +122,11 @@ struct YunleTodoView: View {
     }
     .sheet(isPresented: $importingGroupConfig) {
       TodoGroupConfigImportSheet(store: store)
+    }
+    .sheet(isPresented: $showingAbout) {
+      TodoAboutView(store: store, showsCloseButton: true) {
+        showingAbout = false
+      }
     }
     .sheet(item: $lightbox) { presentation in
       TodoImageLightboxView(
@@ -243,6 +260,18 @@ struct YunleTodoView: View {
         }
         .formStyle(.grouped)
         .frame(maxWidth: 460)
+
+        HStack(spacing: 16) {
+          Button("打开网页版（todo.yunle.fun）", systemImage: "globe") {
+            NSWorkspace.shared.open(YunleTodoClient.web)
+          }
+          Button("关于云乐坊待办", systemImage: "info.circle") {
+            showingAbout = true
+          }
+        }
+        .buttonStyle(.borderless)
+        .controlSize(.small)
+        .foregroundStyle(.secondary)
       }
       .frame(maxWidth: .infinity)
       .padding(24)
@@ -309,8 +338,8 @@ struct YunleTodoView: View {
               }
               .buttonStyle(.borderless)
               Spacer()
-              if let onOpenStandalone {
-                Button("在独立窗口打开", systemImage: "macwindow", action: onOpenStandalone)
+              if onOpenStandalone != nil {
+                Button("在独立窗口打开", systemImage: "macwindow", action: openStandaloneWithCurrentContext)
                   .labelStyle(.iconOnly)
                   .buttonStyle(.borderless)
                   .accessibilityIdentifier("todo-open-standalone")
@@ -398,8 +427,8 @@ struct YunleTodoView: View {
       accountToolbarMenu
       inspectorToggleButton
 
-      if let onOpenStandalone {
-        Button("在独立窗口打开", systemImage: "macwindow", action: onOpenStandalone)
+      if onOpenStandalone != nil {
+        Button("在独立窗口打开", systemImage: "macwindow", action: openStandaloneWithCurrentContext)
           .labelStyle(.iconOnly)
           .buttonStyle(.borderless)
           .help("在独立窗口打开云乐坊待办（⌥⌘T）")
@@ -556,6 +585,13 @@ struct YunleTodoView: View {
           Task { await store.reminders.requestPermission() }
         }
         Divider()
+        Button("打开网页版（todo.yunle.fun）", systemImage: "globe") {
+          NSWorkspace.shared.open(YunleTodoClient.web)
+        }
+        Button("关于云乐坊待办…", systemImage: "info.circle") {
+          showingAbout = true
+        }
+        Divider()
         Button("断开连接", role: .destructive) { store.disconnect() }
           .disabled(store.working)
       } label: {
@@ -645,19 +681,61 @@ struct YunleTodoView: View {
     return .all
   }
 
+  static func resolvedPendingScope(
+    _ target: TodoScope,
+    records: [UUID: YunleTodoRecord],
+    hasSynced: Bool
+  ) -> TodoScope? {
+    switch target {
+    case .myDay, .important, .planned, .all, .inbox:
+      return target
+    case .list(let listID):
+      if let list = records[listID], list.kind == .list, list.deletedAt == nil {
+        return .list(listID)
+      }
+      return hasSynced ? .all : nil
+    }
+  }
+
+  private func openStandaloneWithCurrentContext() {
+    if let selectedTaskID {
+      store.pendingFocusScope = nil
+      store.pendingFocusTaskID = selectedTaskID
+    } else {
+      store.pendingFocusTaskID = nil
+      store.pendingFocusScope = scope
+    }
+    onOpenStandalone?()
+  }
+
+  private func consumePendingAbout() {
+    guard Self.consumesPendingFocus(for: presentation), store.pendingShowAbout else { return }
+    showingAbout = true
+    store.pendingShowAbout = false
+  }
+
   private func consumePendingFocus() {
-    guard Self.consumesPendingFocus(for: presentation),
-          let targetID = store.pendingFocusTaskID,
-          let task = store.records[targetID],
-          task.kind == .task,
-          task.deletedAt == nil else {
+    guard Self.consumesPendingFocus(for: presentation) else { return }
+    if let targetID = store.pendingFocusTaskID {
+      guard let task = store.records[targetID],
+            task.kind == .task,
+            task.deletedAt == nil else {
+        return
+      }
+      search = ""
+      scope = Self.focusScope(for: task, records: store.records)
+      selectedTaskID = targetID
+      inspectorPresented = true
+      store.pendingFocusTaskID = nil
+      store.pendingFocusScope = nil
       return
     }
-    search = ""
-    scope = Self.focusScope(for: task, records: store.records)
-    selectedTaskID = targetID
-    inspectorPresented = true
-    store.pendingFocusTaskID = nil
+    if let targetScope = store.pendingFocusScope,
+       let resolved = Self.resolvedPendingScope(targetScope, records: store.records, hasSynced: store.hasSynced) {
+      search = ""
+      scope = resolved
+      store.pendingFocusScope = nil
+    }
   }
 
   private func openQuickLook(_ item: TodoAttachmentItem) {
