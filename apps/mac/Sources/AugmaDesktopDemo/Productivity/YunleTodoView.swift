@@ -117,251 +117,307 @@ struct YunleTodoView: View {
   }
 
   var body: some View {
-    Group {
-      if store.connected {
-        workspace
-      } else {
-        signInView
-      }
-    }
-    .modifier(TodoPresentationFrameModifier(presentation: presentation))
-    .task {
-      store.restore()
-      store.handleEnvironmentTimeChange()
-      consumePendingFocus()
-      consumePendingAbout()
-      if store.connected {
-        await store.syncIfStale()
-        await store.refreshProfileIfNeeded()
-        await store.refreshMicrosoftStatus()
-        await store.refreshAttachmentQuota()
-      }
-      consumePendingFocus()
-      consumePendingAbout()
-    }
-    .onChange(of: scenePhase) { _, phase in
-      if phase == .active {
+    applyDialogsAndAlerts(
+      to: applySheetsAndImporters(
+        to: applyLifecycleModifiers(
+          to: Group {
+            if store.connected {
+              workspace
+            } else {
+              signInView
+            }
+          }
+          .modifier(TodoPresentationFrameModifier(presentation: presentation))
+        )
+      )
+    )
+  }
+
+  private var deletingRecordBinding: Binding<Bool> {
+    Binding(
+      get: { deletingRecord != nil },
+      set: { if !$0 { deletingRecord = nil } }
+    )
+  }
+
+  private var mergingListToInboxBinding: Binding<Bool> {
+    Binding(
+      get: { mergingListToInbox != nil },
+      set: { if !$0 { mergingListToInbox = nil } }
+    )
+  }
+
+  private var deletingAttachmentBinding: Binding<Bool> {
+    Binding(
+      get: { deletingAttachment != nil },
+      set: { if !$0 { deletingAttachment = nil } }
+    )
+  }
+
+  private var attachmentErrorBinding: Binding<Bool> {
+    Binding(
+      get: { attachmentError != nil },
+      set: { if !$0 { attachmentError = nil } }
+    )
+  }
+
+  private var configExportErrorBinding: Binding<Bool> {
+    Binding(
+      get: { configExportError != nil },
+      set: { if !$0 { configExportError = nil } }
+    )
+  }
+
+  @ViewBuilder
+  private func applyLifecycleModifiers<Content: View>(to content: Content) -> some View {
+    content
+      .task {
+        store.restore()
         store.handleEnvironmentTimeChange()
+        consumePendingFocus()
+        consumePendingAbout()
         if store.connected {
-          Task {
-            await store.syncIfStale()
-            await store.refreshProfileIfNeeded()
-            await store.refreshMicrosoftStatus()
-            await store.refreshAttachmentQuota()
+          await store.syncIfStale()
+          await store.refreshProfileIfNeeded()
+          await store.refreshMicrosoftStatus()
+          await store.refreshAttachmentQuota()
+        }
+        consumePendingFocus()
+        consumePendingAbout()
+      }
+      .onChange(of: scenePhase) { _, phase in
+        if phase == .active {
+          store.handleEnvironmentTimeChange()
+          if store.connected {
+            Task {
+              await store.syncIfStale()
+              await store.refreshProfileIfNeeded()
+              await store.refreshMicrosoftStatus()
+              await store.refreshAttachmentQuota()
+            }
+          }
+        } else if phase == .background || phase == .inactive {
+          _ = store.flushDrafts()
+        }
+      }
+      .onChange(of: store.connected) { _, connected in
+        if !connected {
+          resetSessionPresentationState()
+        }
+      }
+      .onChange(of: store.sessionRevision) { _, _ in
+        resetSessionPresentationState()
+        if store.connected {
+          Task { await store.refreshAttachmentQuota() }
+        }
+      }
+      .onChange(of: store.pendingFocusTaskID) { _, _ in
+        consumePendingFocus()
+      }
+      .onChange(of: store.pendingFocusScope) { _, _ in
+        consumePendingFocus()
+      }
+      .onChange(of: store.hasLoadedCache) { _, _ in
+        consumePendingFocus()
+      }
+      .onChange(of: store.hasSynced) { _, _ in
+        consumePendingFocus()
+      }
+      .onChange(of: store.pendingShowAbout) { _, _ in
+        consumePendingAbout()
+      }
+      .onChange(of: selectedTaskID) { _, newID in
+        if newID != nil {
+          inspectorPresented = true
+          if presentation == .embeddedMain && embeddedContainerWidth < 720 {
+            embeddedSidebarVisible = false
           }
         }
-      } else if phase == .background || phase == .inactive {
-        _ = store.flushDrafts()
       }
-    }
-    .onChange(of: store.connected) { _, connected in
-      if !connected {
-        resetSessionPresentationState()
-      }
-    }
-    .onChange(of: store.sessionRevision) { _, _ in
-      resetSessionPresentationState()
-      if store.connected {
-        Task { await store.refreshAttachmentQuota() }
-      }
-    }
-    .onChange(of: store.pendingFocusTaskID) { _, _ in
-      consumePendingFocus()
-    }
-    .onChange(of: store.pendingFocusScope) { _, _ in
-      consumePendingFocus()
-    }
-    .onChange(of: store.hasLoadedCache) { _, _ in
-      consumePendingFocus()
-    }
-    .onChange(of: store.hasSynced) { _, _ in
-      consumePendingFocus()
-    }
-    .onChange(of: store.pendingShowAbout) { _, _ in
-      consumePendingAbout()
-    }
-    .onChange(of: selectedTaskID) { _, newID in
-      if newID != nil {
-        inspectorPresented = true
-        if presentation == .embeddedMain && embeddedContainerWidth < 720 {
-          embeddedSidebarVisible = false
-        }
-      }
-    }
-    .onChange(of: quickLookState.quickLookURL) { _, url in
-      if url == nil {
-        quickLookState.clearDisplayed()
-        TodoAttachmentPreviewer.shared.removeQuickLookFiles(ownedBy: quickLookOwnerID)
-      }
-    }
-    .onChange(of: store.records) { _, records in
-      if let taskID = quickLookState.displayedTaskID {
-        let task = records[taskID]
-        if task == nil || task?.deletedAt != nil {
+      .onChange(of: quickLookState.quickLookURL) { _, url in
+        if url == nil {
           quickLookState.clearDisplayed()
           TodoAttachmentPreviewer.shared.removeQuickLookFiles(ownedBy: quickLookOwnerID)
         }
       }
-    }
-    .onReceive(TodoAttachmentPreviewer.shared.$revokedAttachmentIDs) { revoked in
-      let effects = quickLookState.applyRevocations(revoked)
-      if effects.cancelPending {
+      .onChange(of: store.records) { _, records in
+        if let taskID = quickLookState.displayedTaskID {
+          let task = records[taskID]
+          if task == nil || task?.deletedAt != nil {
+            quickLookState.clearDisplayed()
+            TodoAttachmentPreviewer.shared.removeQuickLookFiles(ownedBy: quickLookOwnerID)
+          }
+        }
+      }
+      .onReceive(TodoAttachmentPreviewer.shared.$revokedAttachmentIDs) { revoked in
+        let effects = quickLookState.applyRevocations(revoked)
+        if effects.cancelPending {
+          quickLookRequestTask?.cancel()
+          quickLookRequestTask = nil
+          TodoAttachmentPreviewer.shared.cancelPendingQuickLookRequest(for: quickLookOwnerID)
+        }
+        if effects.clearDisplayed {
+          TodoAttachmentPreviewer.shared.removeQuickLookFiles(ownedBy: quickLookOwnerID)
+        }
+      }
+      .onDisappear {
         quickLookRequestTask?.cancel()
         quickLookRequestTask = nil
-        TodoAttachmentPreviewer.shared.cancelPendingQuickLookRequest(for: quickLookOwnerID)
+        quickLookState.clearAll()
+        TodoAttachmentPreviewer.shared.cancelQuickLookRequests(for: quickLookOwnerID)
       }
-      if effects.clearDisplayed {
-        TodoAttachmentPreviewer.shared.removeQuickLookFiles(ownedBy: quickLookOwnerID)
+  }
+
+  @ViewBuilder
+  private func applySheetsAndImporters<Content: View>(to content: Content) -> some View {
+    content
+      .sheet(item: $listSheet) { target in
+        TodoNamePromptSheet(target: target, store: store)
       }
-    }
-    .onDisappear {
-      quickLookRequestTask?.cancel()
-      quickLookRequestTask = nil
-      quickLookState.clearAll()
-      TodoAttachmentPreviewer.shared.cancelQuickLookRequests(for: quickLookOwnerID)
-    }
-    .sheet(item: $listSheet) { target in
-      TodoNamePromptSheet(target: target, store: store)
-    }
-    .sheet(isPresented: $importingGroupConfig) {
-      TodoGroupConfigImportSheet(store: store)
-    }
-    .sheet(isPresented: $showingAbout) {
-      TodoAboutView(store: store, showsCloseButton: true) {
-        showingAbout = false
+      .sheet(isPresented: $importingGroupConfig) {
+        TodoGroupConfigImportSheet(store: store)
       }
-    }
-    .sheet(item: $lightbox) { presentation in
-      TodoImageLightboxView(
-        presentation: presentation,
-        loadBytes: { item in
-          try await store.loadAttachmentBytes(for: item, forPreview: true)
-        },
-        canExport: { item in
-          store.canExportAttachment(item)
-        },
-        onSave: { saveAttachment($0) },
-        onQuickLook: { item in
-          lightbox = nil
-          openQuickLook(item)
-        }
-      )
-    }
-    .fileImporter(isPresented: $pickingImages, allowedContentTypes: [.image], allowsMultipleSelection: true) { result in
-      let captured = pickingImagesTarget
-      pickingImagesTarget = nil
-      guard case .success(let urls) = result,
-            let target = captured else {
-        return
-      }
-      importImageURLs(urls, for: target.taskID, expectedSessionRevision: target.sessionRevision)
-    }
-    .fileImporter(isPresented: $choosingBackup, allowedContentTypes: [.json]) { result in
-      if case .success(let url) = result {
-        Task {
-          let accessing = url.startAccessingSecurityScopedResource()
-          defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-          await store.linkMigrationBackup(url)
+      .sheet(isPresented: $showingAbout) {
+        TodoAboutView(store: store, showsCloseButton: true) {
+          showingAbout = false
         }
       }
-    }
-    .confirmationDialog(
-      "确认删除？",
-      isPresented: Binding(get: { deletingRecord != nil }, set: { if !$0 { deletingRecord = nil } }),
-      titleVisibility: .visible
-    ) {
-      if let record = deletingRecord {
-        if record.kind == .list, store.totalTaskCount(forList: record.id) > 0 {
+      .sheet(item: $lightbox) { presentation in
+        TodoImageLightboxView(
+          presentation: presentation,
+          loadBytes: { item in
+            try await store.loadAttachmentBytes(for: item, forPreview: true)
+          },
+          canExport: { item in
+            store.canExportAttachment(item)
+          },
+          onSave: { saveAttachment($0) },
+          onQuickLook: { item in
+            lightbox = nil
+            openQuickLook(item)
+          }
+        )
+      }
+      .fileImporter(isPresented: $pickingImages, allowedContentTypes: [.image], allowsMultipleSelection: true) { result in
+        let captured = pickingImagesTarget
+        pickingImagesTarget = nil
+        guard case .success(let urls) = result,
+              let target = captured else {
+          return
+        }
+        importImageURLs(urls, for: target.taskID, expectedSessionRevision: target.sessionRevision)
+      }
+      .fileImporter(isPresented: $choosingBackup, allowedContentTypes: [.json]) { result in
+        if case .success(let url) = result {
+          Task {
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+            await store.linkMigrationBackup(url)
+          }
+        }
+      }
+  }
+
+  @ViewBuilder
+  private func applyDialogsAndAlerts<Content: View>(to content: Content) -> some View {
+    content
+      .confirmationDialog(
+        "确认删除？",
+        isPresented: deletingRecordBinding,
+        titleVisibility: .visible
+      ) {
+        if let record = deletingRecord {
+          if record.kind == .list, store.totalTaskCount(forList: record.id) > 0 {
+            Button("移入收集箱并删除清单", role: .destructive) {
+              if store.mergeListToInbox(record.id, deleteListAfter: true), case .list(record.id) = scope {
+                scope = .inbox
+              }
+              deletingRecord = nil
+            }
+          } else {
+            Button(record.kind == .list ? "删除清单" : "删除待办", role: .destructive) {
+              if record.kind == .list {
+                store.deleteList(record.id)
+                if case .list(record.id) = scope { scope = .myDay }
+              } else {
+                store.deleteTask(record.id)
+                if selectedTaskID == record.id { selectedTaskID = nil }
+              }
+              deletingRecord = nil
+            }
+          }
+        }
+        Button("取消", role: .cancel) { deletingRecord = nil }
+      } message: {
+        if let record = deletingRecord, record.kind == .list {
+          let count = store.totalTaskCount(forList: record.id)
+          if count > 0 {
+            Text(String(format: String(appLocalized: "「%@」中还有 %lld 条待办。可以直接将它们移入收集箱并删除清单。"), record.title, count))
+          } else {
+            Text(record.title)
+          }
+        } else {
+          Text(deletingRecord?.title ?? "")
+        }
+      }
+      .confirmationDialog(
+        "合并到收集箱？",
+        isPresented: mergingListToInboxBinding,
+        titleVisibility: .visible
+      ) {
+        if let list = mergingListToInbox {
+          let count = store.totalTaskCount(forList: list.id)
           Button("移入收集箱并删除清单", role: .destructive) {
-            if store.mergeListToInbox(record.id, deleteListAfter: true), case .list(record.id) = scope {
+            if store.mergeListToInbox(list.id, deleteListAfter: true), case .list(list.id) = scope {
               scope = .inbox
             }
-            deletingRecord = nil
-          }
-        } else {
-          Button(record.kind == .list ? "删除清单" : "删除待办", role: .destructive) {
-            if record.kind == .list {
-              store.deleteList(record.id)
-              if case .list(record.id) = scope { scope = .myDay }
-            } else {
-              store.deleteTask(record.id)
-              if selectedTaskID == record.id { selectedTaskID = nil }
-            }
-            deletingRecord = nil
-          }
-        }
-      }
-      Button("取消", role: .cancel) { deletingRecord = nil }
-    } message: {
-      if let record = deletingRecord, record.kind == .list {
-        let count = store.totalTaskCount(forList: record.id)
-        if count > 0 {
-          Text(String(format: String(appLocalized: "「%@」中还有 %lld 条待办。可以直接将它们移入收集箱并删除清单。"), record.title, count))
-        } else {
-          Text(record.title)
-        }
-      } else {
-        Text(deletingRecord?.title ?? "")
-      }
-    }
-    .confirmationDialog(
-      "合并到收集箱？",
-      isPresented: Binding(get: { mergingListToInbox != nil }, set: { if !$0 { mergingListToInbox = nil } }),
-      titleVisibility: .visible
-    ) {
-      if let list = mergingListToInbox {
-        let count = store.totalTaskCount(forList: list.id)
-        Button("移入收集箱并删除清单", role: .destructive) {
-          if store.mergeListToInbox(list.id, deleteListAfter: true), case .list(list.id) = scope {
-            scope = .inbox
-          }
-          mergingListToInbox = nil
-        }
-        if count > 0 {
-          Button("仅移入收集箱") {
-            store.mergeListToInbox(list.id, deleteListAfter: false)
             mergingListToInbox = nil
           }
+          if count > 0 {
+            Button("仅移入收集箱") {
+              store.mergeListToInbox(list.id, deleteListAfter: false)
+              mergingListToInbox = nil
+            }
+          }
         }
-      }
-      Button("取消", role: .cancel) { mergingListToInbox = nil }
-    } message: {
-      if let list = mergingListToInbox {
-        let count = store.totalTaskCount(forList: list.id)
-        if count > 0 {
-          Text(String(format: String(appLocalized: "「%@」包含 %lld 条待办，将全部移入收集箱。"), list.title, count))
-        } else {
-          Text(String(format: String(appLocalized: "「%@」目前没有待办，删除后不会影响其他数据。"), list.title))
-        }
-      }
-    }
-    .confirmationDialog(
-      "确认删除附件？",
-      isPresented: Binding(get: { deletingAttachment != nil }, set: { if !$0 { deletingAttachment = nil } }),
-      titleVisibility: .visible
-    ) {
-      if let target = deletingAttachment {
-        Button("删除附件", role: .destructive) {
-          deletingAttachment = nil
-          Task {
-            _ = await store.deleteCloudAttachment(target.attachment, from: target.taskID)
+        Button("取消", role: .cancel) { mergingListToInbox = nil }
+      } message: {
+        if let list = mergingListToInbox {
+          let count = store.totalTaskCount(forList: list.id)
+          if count > 0 {
+            Text(String(format: String(appLocalized: "「%@」包含 %lld 条待办，将全部移入收集箱。"), list.title, count))
+          } else {
+            Text(String(format: String(appLocalized: "「%@」目前没有待办，删除后不会影响其他数据。"), list.title))
           }
         }
       }
-      Button("取消", role: .cancel) { deletingAttachment = nil }
-    } message: {
-      Text(deletingAttachment?.attachment.filename ?? "")
-    }
-    .alert("附件操作失败", isPresented: Binding(get: { attachmentError != nil }, set: { if !$0 { attachmentError = nil } })) {
-      Button("好", role: .cancel) { attachmentError = nil }
-    } message: {
-      Text(attachmentError ?? "")
-    }
-    .alert("无法导出分组配置", isPresented: Binding(get: { configExportError != nil }, set: { if !$0 { configExportError = nil } })) {
-      Button("好", role: .cancel) { configExportError = nil }
-    } message: {
-      Text(configExportError ?? "")
-    }
+      .confirmationDialog(
+        "确认删除附件？",
+        isPresented: deletingAttachmentBinding,
+        titleVisibility: .visible
+      ) {
+        if let target = deletingAttachment {
+          Button("删除附件", role: .destructive) {
+            deletingAttachment = nil
+            Task {
+              _ = await store.deleteCloudAttachment(target.attachment, from: target.taskID)
+            }
+          }
+        }
+        Button("取消", role: .cancel) { deletingAttachment = nil }
+      } message: {
+        Text(deletingAttachment?.attachment.filename ?? "")
+      }
+      .alert("附件操作失败", isPresented: attachmentErrorBinding) {
+        Button("好", role: .cancel) { attachmentError = nil }
+      } message: {
+        Text(attachmentError ?? "")
+      }
+      .alert("无法导出分组配置", isPresented: configExportErrorBinding) {
+        Button("好", role: .cancel) { configExportError = nil }
+      } message: {
+        Text(configExportError ?? "")
+      }
   }
 
   private var signInView: some View {
