@@ -869,7 +869,17 @@
       "declaredVia": "accessibilityIdentifier"
     },
     {
+      "id": "todo-inspector-add-image",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoInspectorView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
       "id": "todo-inspector-notes",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoInspectorView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "id": "todo-inspector-paste-image",
       "source": "AugmaDesktopDemo/Productivity/Todo/TodoInspectorView.swift",
       "declaredVia": "accessibilityIdentifier"
     },

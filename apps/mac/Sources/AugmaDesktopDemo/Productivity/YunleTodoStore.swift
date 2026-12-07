@@ -94,22 +94,28 @@ private struct TodoCacheSnapshot: Codable, Sendable {
   let cursor: String
   let savedAt: Date
   let records: [YunleTodoRecord]
+  let quarantinedTaskIDs: [UUID]?
+  let quarantinedNullValueTaskIDs: [UUID]?
+  let quarantinedVersionByTask: [String: Int]?
+  let quarantinedDisplayAttachmentsByTask: [String: [TodoCloudAttachment]]?
 }
 
 private actor TodoCacheWriter {
   private var latestRevisionByPath: [String: Int] = [:]
 
-  func save(_ snapshot: TodoCacheSnapshot, to url: URL, revision: Int) {
+  func save(_ snapshot: TodoCacheSnapshot, to url: URL, revision: Int) -> Bool {
     let key = url.path
-    guard revision > (latestRevisionByPath[key] ?? -1) else { return }
-    latestRevisionByPath[key] = revision
+    guard revision > (latestRevisionByPath[key] ?? -1) else { return false }
     do {
       let directory = url.deletingLastPathComponent()
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
       let data = try JSONEncoder().encode(snapshot)
       try data.write(to: url, options: [.atomic])
+      latestRevisionByPath[key] = revision
+      return true
     } catch {
       // Cache persistence is best-effort and must never surface errors or block sync.
+      return false
     }
   }
 
@@ -125,8 +131,11 @@ private actor TodoCacheWriter {
 final class YunleTodoStore: ObservableObject {
   static let defaultPendingDirectory = WorkspaceFile.defaultURL.deletingLastPathComponent().appending(path: "todo-pending")
   static let defaultCacheDirectory = WorkspaceFile.defaultURL.deletingLastPathComponent().appending(path: "todo-cache")
+  static let defaultAttachmentsDirectory = WorkspaceFile.defaultURL.deletingLastPathComponent().appending(path: "todo-attachments")
+  static let profileTTL: TimeInterval = 15 * 60
 
   @Published private(set) var accountLabel: String?
+  @Published private(set) var accountAvatarURL: URL?
   @Published private(set) var syncing = false
   @Published private(set) var hasSynced = false
   @Published private(set) var hasLoadedCache = false
@@ -139,6 +148,8 @@ final class YunleTodoStore: ObservableObject {
   @Published private(set) var migrationFiles: [UUID: [YunleMigrationFile]] = [:]
   @Published private(set) var migrationBackupToken = ""
   @Published private(set) var migrationBackupNeedsReselect = false
+  @Published private(set) var attachmentUploads: [UUID: [TodoAttachmentUpload]] = [:]
+  @Published private(set) var sessionRevision = UUID()
   @Published private(set) var listGroups: [TodoListGroup] = []
   @Published private(set) var currentDayKey: String = TodoDateCoding.localDayString(for: .now)
   @Published private(set) var currentDayStart: Date = Calendar.current.startOfDay(for: .now)
@@ -156,6 +167,7 @@ final class YunleTodoStore: ObservableObject {
   let reminders: TodoReminderScheduler
   let calendar: TodoCalendarService
   private var flushDraftHandlers: [UUID: () -> Bool] = [:]
+  private var sessionInvalidationHandlers: [UUID: @MainActor () -> Void] = [:]
   private var retainedUnsavedDrafts: [String: [UUID: TodoDraftSnapshot]] = [:]
 
   var connected: Bool { accountLabel != nil }
@@ -193,6 +205,8 @@ final class YunleTodoStore: ObservableObject {
   private var revision = UUID()
   private var restored = false
   private var refreshTask: Task<YunleAccount, Error>?
+  private var profileRefreshTask: Task<Void, Never>?
+  private var lastProfileAttemptAt: Date?
   private var activeSyncTask: Task<Bool, Never>?
   private var drainTask: Task<Bool, Never>?
   private var drainTaskID: UUID?
@@ -201,18 +215,57 @@ final class YunleTodoStore: ObservableObject {
   private var pendingFileUnavailable = false
   private var occurrenceSuccessors: [String: UUID] = [:]
   private var pendingNotificationActions: [(taskID: UUID, accountUID: String, reminderISO: String, action: TodoNotificationAction, receivedAt: Date)] = []
+  private struct TodoPendingUploadPayload {
+    let prepared: TodoPreparedImage
+    let mutationID: UUID
+    var presignedAttachmentID: String?
+    var uploadCompleted: Bool = false
+  }
+
+  private static let maxRetainedFailedPayloads = 20
+  private static let maxRetainedFailedBytes = 50 * 1024 * 1024
+
   private let vault: any YunleAccountStorage
   private let client: YunleTodoClient
   private let defaults: UserDefaults
   private let pendingDirectory: URL
   private let cacheDirectory: URL
+  private let attachmentDiskCache: TodoAttachmentDiskCache
   private let cacheWriter = TodoCacheWriter()
+  private var uploadPayloads: [UUID: TodoPendingUploadPayload] = [:]
+  private var uploadPayloadOrder: [UUID] = []
+  private var activeAttachmentDownloads: [String: (id: UUID, task: Task<Data, Error>)] = [:]
+  private var activeAttachmentUploads: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
+  private var inFlightDeleteCounts: [String: Int] = [:]
+  private var attachmentCommitActive: Set<UUID> = []
+  private var attachmentCommitWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
+  private var tasksNeedingResyncBeforeDrain: Set<UUID> = []
+  private var tasksInFlightAttachmentMutation: Set<UUID> = []
+  private var attachmentMutationEpochByTask: [UUID: Int] = [:]
+  private var prePublishAttachmentIDsByTask: [UUID: Set<String>] = [:]
+  private var reservedIntakeCountByTask: [UUID: Int] = [:]
+  private var reservedIntakeBytes: Int = 0
+  private(set) var quarantinedAttachmentTaskIDs: Set<UUID> = []
+  private var quarantinedNullValueTaskIDs: Set<UUID> = []
+  private var quarantinedDisplayAttachmentsByTask: [UUID: [TodoCloudAttachment]] = [:]
+  private var quarantinedVersionByTask: [UUID: Int] = [:]
+  private var pendingInvalidatedFrozenMutationIDs: Set<UUID> = []
+  private var verifiedAttachmentMemoryFallback: [String: Data] = [:]
+  private var verifiedAttachmentMemoryFallbackOrder: [String] = []
+  private var verifiedAttachmentMemoryFallbackBytes = 0
+  private var inFlightAttachmentCleanupTasks: [String: Task<Bool, Never>] = [:]
+  var onEnterTaskSerializationWaitForTesting: (@MainActor (UUID) -> Void)?
+  var onJoinExistingDrainForTesting: (@MainActor () -> Void)?
+  private static let maxMemoryFallbackBytes = 64 * 1024 * 1024
 
   init(defaults: UserDefaults = .standard,
        vault: any YunleAccountStorage = YunleAccountKeychain(),
        client: YunleTodoClient? = nil,
        pendingDirectory: URL = YunleTodoStore.defaultPendingDirectory,
        cacheDirectory: URL? = nil,
+       attachmentsDirectory: URL? = nil,
+       attachmentKeyStorage: (any TodoAttachmentKeyStorage)? = nil,
+       attachmentDiskCache: TodoAttachmentDiskCache? = nil,
        reminders: TodoReminderScheduler? = nil,
        calendar: TodoCalendarService? = nil) {
     self.defaults = defaults
@@ -222,12 +275,134 @@ final class YunleTodoStore: ObservableObject {
       ?? (pendingDirectory == Self.defaultPendingDirectory
         ? Self.defaultCacheDirectory
         : pendingDirectory.appending(path: "cache"))
+    let resolvedAttachmentsDirectory = attachmentsDirectory
+      ?? (pendingDirectory == Self.defaultPendingDirectory
+        ? Self.defaultAttachmentsDirectory
+        : pendingDirectory.appending(path: "attachments"))
+    let resolvedKeyStorage: any TodoAttachmentKeyStorage = attachmentKeyStorage
+      ?? (pendingDirectory == Self.defaultPendingDirectory
+        ? KeychainTodoAttachmentKeyStorage()
+        : MemoryTodoAttachmentKeyStorage())
+    self.attachmentDiskCache = attachmentDiskCache ?? TodoAttachmentDiskCache(
+      rootDirectory: resolvedAttachmentsDirectory,
+      keyStorage: resolvedKeyStorage
+    )
     self.reminders = reminders ?? TodoReminderScheduler()
     self.calendar = calendar ?? TodoCalendarService(defaults: defaults)
     self.client = client ?? YunleTodoClient()
   }
 
   // MARK: - Account Lifecycle & Auth
+
+  private static func resyncBeforeDrainKey(_ uid: String) -> String {
+    "yunleTodoResyncBeforeDrain.\(uid)"
+  }
+
+  private static func invalidatedFrozenMutationsKey(_ uid: String) -> String {
+    "yunleTodoInvalidatedFrozenMutations.\(uid)"
+  }
+
+  private static let pendingAttachmentCleanupsKey = "yunleTodoPendingAttachmentCleanups"
+
+  private func loadTasksNeedingResync(_ uid: String) {
+    let raw = defaults.stringArray(forKey: Self.resyncBeforeDrainKey(uid)) ?? []
+    tasksNeedingResyncBeforeDrain = Set(raw.compactMap(UUID.init(uuidString:)))
+  }
+
+  private func saveTasksNeedingResync(_ uid: String) {
+    let key = Self.resyncBeforeDrainKey(uid)
+    if tasksNeedingResyncBeforeDrain.isEmpty {
+      defaults.removeObject(forKey: key)
+    } else {
+      let encoded = tasksNeedingResyncBeforeDrain.map { $0.uuidString.lowercased() }.sorted()
+      defaults.set(encoded, forKey: key)
+    }
+  }
+
+  private func loadInvalidatedFrozenMutations(_ uid: String) {
+    let raw = defaults.stringArray(forKey: Self.invalidatedFrozenMutationsKey(uid)) ?? []
+    pendingInvalidatedFrozenMutationIDs = Set(raw.compactMap(UUID.init(uuidString:)))
+  }
+
+  private func saveInvalidatedFrozenMutations(_ uid: String) {
+    let key = Self.invalidatedFrozenMutationsKey(uid)
+    if pendingInvalidatedFrozenMutationIDs.isEmpty {
+      defaults.removeObject(forKey: key)
+    } else {
+      let encoded = pendingInvalidatedFrozenMutationIDs.map { $0.uuidString.lowercased() }.sorted()
+      defaults.set(encoded, forKey: key)
+    }
+  }
+
+  private func recordPendingAttachmentCleanup(_ uid: String) {
+    var pending = Set(defaults.stringArray(forKey: Self.pendingAttachmentCleanupsKey) ?? [])
+    pending.insert(uid)
+    defaults.set(Array(pending).sorted(), forKey: Self.pendingAttachmentCleanupsKey)
+  }
+
+  private func clearPendingAttachmentCleanup(_ uid: String) {
+    var pending = Set(defaults.stringArray(forKey: Self.pendingAttachmentCleanupsKey) ?? [])
+    pending.remove(uid)
+    if pending.isEmpty {
+      defaults.removeObject(forKey: Self.pendingAttachmentCleanupsKey)
+    } else {
+      defaults.set(Array(pending).sorted(), forKey: Self.pendingAttachmentCleanupsKey)
+    }
+  }
+
+  private func hasPendingAttachmentCleanup(for uid: String) -> Bool {
+    (defaults.stringArray(forKey: Self.pendingAttachmentCleanupsKey) ?? []).contains(uid)
+  }
+
+  @discardableResult
+  private func runAccountAttachmentCleanup(_ uid: String) async -> Bool {
+    if let existing = inFlightAttachmentCleanupTasks[uid] {
+      return await existing.value
+    }
+    guard hasPendingAttachmentCleanup(for: uid) else { return true }
+    let task = Task<Bool, Never> { @MainActor [weak self] in
+      guard let self else { return false }
+      defer { self.inFlightAttachmentCleanupTasks.removeValue(forKey: uid) }
+      guard self.hasPendingAttachmentCleanup(for: uid) else { return true }
+      let removed = await self.attachmentDiskCache.removeAccount(uid)
+      if removed {
+        self.clearPendingAttachmentCleanup(uid)
+      }
+      return removed
+    }
+    inFlightAttachmentCleanupTasks[uid] = task
+    return await task.value
+  }
+
+  private func scheduleAccountAttachmentCleanup(_ uid: String) {
+    recordPendingAttachmentCleanup(uid)
+    guard inFlightAttachmentCleanupTasks[uid] == nil else { return }
+    Task { @MainActor [weak self] in
+      _ = await self?.runAccountAttachmentCleanup(uid)
+    }
+  }
+
+  private func ensurePendingCleanupCompleted(for uid: String) async -> Bool {
+    if let inFlight = inFlightAttachmentCleanupTasks[uid] {
+      _ = await inFlight.value
+    }
+    if hasPendingAttachmentCleanup(for: uid) {
+      return await runAccountAttachmentCleanup(uid)
+    }
+    return true
+  }
+
+  @discardableResult
+  func retryPendingAttachmentCleanups() async -> Bool {
+    let pending = defaults.stringArray(forKey: Self.pendingAttachmentCleanupsKey) ?? []
+    var allSucceeded = true
+    for uid in pending {
+      if !(await runAccountAttachmentCleanup(uid)) {
+        allSucceeded = false
+      }
+    }
+    return allSucceeded
+  }
 
   func restore() {
     guard !restored else { return }
@@ -237,6 +412,12 @@ final class YunleTodoStore: ObservableObject {
         setAccount(saved, clearNotifications: false)
       }
       restored = true
+      if !(defaults.stringArray(forKey: Self.pendingAttachmentCleanupsKey) ?? []).isEmpty {
+        Task { @MainActor [weak self] in
+          guard let self else { return }
+          _ = await self.retryPendingAttachmentCleanups()
+        }
+      }
     } catch {
       self.error = error.localizedDescription
     }
@@ -248,26 +429,38 @@ final class YunleTodoStore: ObservableObject {
       try vault.remove()
       setAccount(nil, clearNotifications: true)
       if let previousUID {
+        defaults.removeObject(forKey: Self.resyncBeforeDrainKey(previousUID))
         let url = cacheFile(previousUID)
         try? FileManager.default.removeItem(at: url)
         cacheRevision += 1
         let rev = cacheRevision
-        Task { await cacheWriter.remove(at: url, revision: rev) }
+        Task {
+          await cacheWriter.remove(at: url, revision: rev)
+        }
       }
       error = nil
     } catch { self.error = error.localizedDescription }
   }
 
-  func signIn() async {
+  func signIn(switchAccount: Bool = false) async {
     guard !working else { return }
     restore()
     let expectedRevision = revision
     working = true
     defer { working = false }
     do {
-      let next = try await YunleTodoOAuth(transport: client.transport).login()
+      var next = try await YunleTodoOAuth(transport: client.transport).login(switchAccount: switchAccount)
       guard expectedRevision == revision else { return }
       _ = try await client.page("0", access: next.access, uid: next.uid)
+      guard revision == expectedRevision else { return }
+      if let profile = try? await YunleTodoOAuth(transport: client.transport)
+        .fetchUserInfo(accessToken: next.access, expectedSubject: next.uid) {
+        if profile.hasProfileClaims {
+          next.displayName = profile.displayName
+          next.avatarURL = profile.avatarURL
+        }
+        next.profileUpdatedAt = .now
+      }
       guard revision == expectedRevision else { return }
       try vault.save(next)
       setAccount(next, clearNotifications: account?.uid != next.uid)
@@ -276,21 +469,51 @@ final class YunleTodoStore: ObservableObject {
     } catch { if revision == expectedRevision { self.error = error.localizedDescription } }
   }
 
-  private func setAccount(_ new: YunleAccount?, clearNotifications: Bool) {
+  @discardableResult
+  func registerSessionInvalidationHandler(
+    expectedSessionRevision: UUID,
+    handler: @escaping @MainActor () -> Void
+  ) -> UUID? {
+    guard sessionRevision == expectedSessionRevision else {
+      handler()
+      return nil
+    }
+    let token = UUID()
+    sessionInvalidationHandlers[token] = handler
+    return token
+  }
+
+  func unregisterSessionInvalidationHandler(_ token: UUID) {
+    sessionInvalidationHandlers.removeValue(forKey: token)
+  }
+
+  func setAccount(_ new: YunleAccount?, clearNotifications: Bool) {
+    let previousUID = account?.uid
     refreshTask?.cancel()
     refreshTask = nil
+    profileRefreshTask?.cancel()
+    profileRefreshTask = nil
+    lastProfileAttemptAt = nil
     activeSyncTask?.cancel()
     activeSyncTask = nil
     drainTask?.cancel()
     drainTask = nil
     drainTaskID = nil
     revision = UUID()
+    sessionRevision = revision
+    let invalidationHandlers = Array(sessionInvalidationHandlers.values)
+    sessionInvalidationHandlers.removeAll()
+    for handler in invalidationHandlers {
+      handler()
+    }
     account = new
-    accountLabel = new?.label
+    accountLabel = new?.effectiveLabel
+    accountAvatarURL = new?.avatarURL.flatMap(URL.init(string:))
     serverRecords = [:]
     records = [:]
     clearDerivedCaches()
     pendingQueue = []
+    pendingInvalidatedFrozenMutationIDs.removeAll()
     queueErrorPaused = false
     pendingFileUnavailable = false
     draining = false
@@ -298,6 +521,48 @@ final class YunleTodoStore: ObservableObject {
     migrationFiles = [:]
     migrationBackupToken = ""
     migrationBackupNeedsReselect = false
+    for entry in activeAttachmentDownloads.values {
+      entry.task.cancel()
+    }
+    activeAttachmentDownloads.removeAll()
+    for entry in activeAttachmentUploads.values {
+      entry.task.cancel()
+    }
+    activeAttachmentUploads.removeAll()
+    inFlightDeleteCounts.removeAll()
+    attachmentCommitActive.removeAll()
+    tasksNeedingResyncBeforeDrain.removeAll()
+    tasksInFlightAttachmentMutation.removeAll()
+    attachmentMutationEpochByTask.removeAll()
+    prePublishAttachmentIDsByTask.removeAll()
+    reservedIntakeCountByTask.removeAll()
+    reservedIntakeBytes = 0
+    quarantinedAttachmentTaskIDs.removeAll()
+    quarantinedNullValueTaskIDs.removeAll()
+    quarantinedDisplayAttachmentsByTask.removeAll()
+    quarantinedVersionByTask.removeAll()
+    for waiters in attachmentCommitWaiters.values {
+      for waiter in waiters {
+        waiter.resume()
+      }
+    }
+    attachmentCommitWaiters.removeAll()
+    attachmentUploads.removeAll()
+    uploadPayloads.removeAll()
+    uploadPayloadOrder.removeAll()
+    verifiedAttachmentMemoryFallback.removeAll()
+    verifiedAttachmentMemoryFallbackOrder.removeAll()
+    verifiedAttachmentMemoryFallbackBytes = 0
+    if let previousUID, previousUID != new?.uid {
+      attachmentDiskCache.invalidateAccount(previousUID)
+      scheduleAccountAttachmentCleanup(previousUID)
+    }
+    if !(defaults.stringArray(forKey: Self.pendingAttachmentCleanupsKey) ?? []).isEmpty {
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        _ = await self.retryPendingAttachmentCleanups()
+      }
+    }
     listGroups = []
     listOrder = []
     occurrenceSuccessors = [:]
@@ -321,7 +586,9 @@ final class YunleTodoStore: ObservableObject {
       loadListOrder(uid)
       loadOccurrenceSuccessors(uid)
       loadCache(uid)
+      loadInvalidatedFrozenMutations(uid)
       loadPending(uid)
+      loadTasksNeedingResync(uid)
       restoreMigrationFiles(uid)
     }
   }
@@ -345,23 +612,55 @@ final class YunleTodoStore: ObservableObject {
     for record in snapshot.records {
       mergeServerRecord(record)
     }
+    if let quarantinedIDs = snapshot.quarantinedTaskIDs {
+      quarantinedAttachmentTaskIDs.formUnion(quarantinedIDs)
+    }
+    if let nullIDs = snapshot.quarantinedNullValueTaskIDs {
+      quarantinedNullValueTaskIDs.formUnion(nullIDs)
+    }
+    if let versions = snapshot.quarantinedVersionByTask {
+      for (rawID, version) in versions {
+        if let taskID = UUID(uuidString: rawID) {
+          quarantinedVersionByTask[taskID] = max(quarantinedVersionByTask[taskID] ?? 0, version)
+        }
+      }
+    }
+    if let displayMap = snapshot.quarantinedDisplayAttachmentsByTask {
+      for (rawID, attachments) in displayMap {
+        if let taskID = UUID(uuidString: rawID),
+           quarantinedAttachmentTaskIDs.contains(taskID) {
+          quarantinedDisplayAttachmentsByTask[taskID] = attachments
+        }
+      }
+    }
     cursor = snapshot.cursor
     hasLoadedCache = true
     rebuildEffectiveRecords()
   }
 
-  private func persistCacheSnapshot(for uid: String, expectedRevision: UUID) async {
-    guard expectedRevision == revision, account?.uid == uid, hasSynced || hasLoadedCache else { return }
+  @discardableResult
+  private func persistCacheSnapshot(for uid: String, expectedRevision: UUID) async -> Bool {
+    guard expectedRevision == revision, account?.uid == uid, hasSynced || hasLoadedCache else { return false }
     cacheRevision += 1
     let rev = cacheRevision
+    let encodedVersions = quarantinedVersionByTask.isEmpty
+      ? nil
+      : Dictionary(uniqueKeysWithValues: quarantinedVersionByTask.map { ($0.key.uuidString.lowercased(), $0.value) })
+    let encodedDisplay = quarantinedDisplayAttachmentsByTask.isEmpty
+      ? nil
+      : Dictionary(uniqueKeysWithValues: quarantinedDisplayAttachmentsByTask.map { ($0.key.uuidString.lowercased(), $0.value) })
     let snapshot = TodoCacheSnapshot(
       schemaVersion: TodoCacheSnapshot.currentSchemaVersion,
       accountUID: uid,
       cursor: cursor,
       savedAt: .now,
-      records: Array(serverRecords.values)
+      records: Array(serverRecords.values),
+      quarantinedTaskIDs: quarantinedAttachmentTaskIDs.isEmpty ? nil : Array(quarantinedAttachmentTaskIDs),
+      quarantinedNullValueTaskIDs: quarantinedNullValueTaskIDs.isEmpty ? nil : Array(quarantinedNullValueTaskIDs),
+      quarantinedVersionByTask: encodedVersions,
+      quarantinedDisplayAttachmentsByTask: encodedDisplay
     )
-    await cacheWriter.save(snapshot, to: cacheFile(uid), revision: rev)
+    return await cacheWriter.save(snapshot, to: cacheFile(uid), revision: rev)
   }
 
   // MARK: - Pending Queue Persistence & Drain
@@ -383,9 +682,21 @@ final class YunleTodoStore: ObservableObject {
       }
       pendingFileUnavailable = false
       queueErrorPaused = !pendingQueue.isEmpty
+      let remainingFrozenIDs = Set(pendingQueue.compactMap { $0.frozenRequest != nil ? $0.mutationId : nil })
+      pendingInvalidatedFrozenMutationIDs.formIntersection(remainingFrozenIDs)
+      saveInvalidatedFrozenMutations(uid)
+      var tasksToUnfreeze = quarantinedNullValueTaskIDs
+      for item in pendingQueue where !item.operation.isCreate && pendingInvalidatedFrozenMutationIDs.contains(item.mutationId) {
+        tasksToUnfreeze.insert(item.recordID)
+      }
+      for taskID in tasksToUnfreeze {
+        unfreezePendingMutations(for: taskID)
+      }
       rebuildEffectiveRecords()
     } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
       pendingQueue = []
+      pendingInvalidatedFrozenMutationIDs.removeAll()
+      saveInvalidatedFrozenMutations(uid)
       pendingFileUnavailable = false
       queueErrorPaused = false
     } catch {
@@ -405,6 +716,40 @@ final class YunleTodoStore: ObservableObject {
       catch let error as CocoaError where error.code == .fileNoSuchFile {}
     }
     pendingQueue = queue
+    let remainingFrozenIDs = Set(queue.compactMap { $0.frozenRequest != nil ? $0.mutationId : nil })
+    pendingInvalidatedFrozenMutationIDs.formIntersection(remainingFrozenIDs)
+    saveInvalidatedFrozenMutations(uid)
+  }
+
+  @discardableResult
+  private func unfreezePendingMutations(for taskID: UUID) -> Bool {
+    var changed = false
+    var affectedIDs: Set<UUID> = []
+    var updated = pendingQueue
+    for index in updated.indices where updated[index].recordID == taskID && !updated[index].operation.isCreate {
+      let mutationID = updated[index].mutationId
+      if updated[index].frozenRequest != nil || pendingInvalidatedFrozenMutationIDs.contains(mutationID) {
+        updated[index].frozenRequest = nil
+        affectedIDs.insert(mutationID)
+        changed = true
+      }
+    }
+    guard changed else { return true }
+    pendingInvalidatedFrozenMutationIDs.formUnion(affectedIDs)
+    if let uid = account?.uid {
+      saveInvalidatedFrozenMutations(uid)
+      do {
+        try savePendingQueue(updated, uid: uid)
+        return true
+      } catch {
+        self.error = error.localizedDescription
+        return false
+      }
+    } else {
+      pendingQueue = updated
+      pendingInvalidatedFrozenMutationIDs.subtract(affectedIDs)
+      return true
+    }
   }
 
   private func rebuildEffectiveRecords() {
@@ -643,18 +988,61 @@ final class YunleTodoStore: ObservableObject {
     var workerSucceeded = true
 
     while expectedRevision == revision, let head = pendingQueue.first, !queueErrorPaused {
+      if attachmentCommitActive.contains(head.recordID) {
+        await waitForAttachmentCommit(taskID: head.recordID, expectedRevision: expectedRevision)
+        continue
+      }
       let frozen: YunleTodoMutation
       if let existing = head.frozenRequest {
-        frozen = existing
-      } else {
-        if !head.operation.isCreate {
-          if serverRecords[head.recordID] == nil && !hasSynced {
-            let syncOK = await sync()
+        if !head.operation.isCreate
+            && (quarantinedNullValueTaskIDs.contains(head.recordID)
+                || pendingInvalidatedFrozenMutationIDs.contains(head.mutationId)) {
+          guard unfreezePendingMutations(for: head.recordID) else {
+            queueErrorPaused = true
+            return false
+          }
+          if quarantinedNullValueTaskIDs.contains(head.recordID) {
+            let syncOK = await sync(forceResync: true)
             guard expectedRevision == revision else { return false }
+            guard pendingQueue.first?.mutationId == head.mutationId else {
+              continue
+            }
+            if attachmentCommitActive.contains(head.recordID) {
+              continue
+            }
             guard syncOK else {
               queueErrorPaused = true
               return false
             }
+            if quarantinedNullValueTaskIDs.contains(head.recordID) {
+              queueErrorPaused = true
+              return false
+            }
+          }
+          continue
+        }
+        frozen = existing
+      } else {
+        if !head.operation.isCreate {
+          let needsFreshResync = tasksNeedingResyncBeforeDrain.contains(head.recordID)
+            || quarantinedNullValueTaskIDs.contains(head.recordID)
+          if (serverRecords[head.recordID] == nil && !hasSynced) || needsFreshResync {
+            let syncOK = await sync(forceResync: needsFreshResync)
+            guard expectedRevision == revision else { return false }
+            guard pendingQueue.first?.mutationId == head.mutationId else {
+              continue
+            }
+            if attachmentCommitActive.contains(head.recordID) {
+              continue
+            }
+            guard syncOK else {
+              queueErrorPaused = true
+              return false
+            }
+          }
+          if quarantinedNullValueTaskIDs.contains(head.recordID) {
+            queueErrorPaused = true
+            return false
           }
           let baseRecord = serverRecords[head.recordID]
           if baseRecord == nil || baseRecord?.deletedAt != nil {
@@ -692,7 +1080,9 @@ final class YunleTodoStore: ObservableObject {
 
       do {
         let serverRecord = try await authorized { try await client.mutate(frozen, access: $0.access) }
-        guard serverRecord.id == frozen.id, serverRecord.kind == frozen.kind else {
+        guard serverRecord.id == frozen.id,
+              serverRecord.kind == frozen.kind,
+              serverRecord.kind != .task || serverRecord.deletedAt != nil || serverRecord.value != nil else {
           throw YunleTodoError(status: 502, code: nil)
         }
         guard expectedRevision == revision, pendingQueue.first?.mutationId == head.mutationId else {
@@ -718,18 +1108,73 @@ final class YunleTodoStore: ObservableObject {
         guard expectedRevision == revision, pendingQueue.first?.mutationId == head.mutationId else {
           return false
         }
-        dropMutationAndDependents(head.mutationId, uid: uid)
-        workerSucceeded = false
-        if err.status == 409 {
+        if err.status == 409 && !head.operation.isCreate {
+          let invalidated = pendingQueue.first?.frozenRequest == nil
+            || pendingInvalidatedFrozenMutationIDs.contains(head.mutationId)
+          if invalidated {
+            if !unfreezePendingMutations(for: head.recordID)
+                || quarantinedNullValueTaskIDs.contains(head.recordID) {
+              queueErrorPaused = true
+              self.error = err.localizedDescription
+              rebuildEffectiveRecords()
+              return false
+            }
+            continue
+          }
+          if quarantinedNullValueTaskIDs.contains(head.recordID) {
+            _ = unfreezePendingMutations(for: head.recordID)
+            queueErrorPaused = true
+            self.error = err.localizedDescription
+            rebuildEffectiveRecords()
+            return false
+          }
           let refreshOK = await sync(forceResync: true)
           guard expectedRevision == revision else { return false }
+          if quarantinedNullValueTaskIDs.contains(head.recordID) {
+            _ = unfreezePendingMutations(for: head.recordID)
+            queueErrorPaused = true
+            self.error = err.localizedDescription
+            rebuildEffectiveRecords()
+            return false
+          }
+          guard pendingQueue.first?.mutationId == head.mutationId else {
+            if !refreshOK {
+              queueErrorPaused = true
+              return false
+            }
+            continue
+          }
+          if pendingQueue.first?.frozenRequest == nil
+              || pendingInvalidatedFrozenMutationIDs.contains(head.mutationId) {
+            if !refreshOK || !unfreezePendingMutations(for: head.recordID) {
+              queueErrorPaused = true
+              return false
+            }
+            continue
+          }
+          dropMutationAndDependents(head.mutationId, uid: uid)
+          workerSucceeded = false
           if !refreshOK {
             queueErrorPaused = true
             return false
           }
-        }
-        if expectedRevision == revision {
-          self.error = err.localizedDescription
+          if expectedRevision == revision {
+            self.error = err.localizedDescription
+          }
+        } else {
+          dropMutationAndDependents(head.mutationId, uid: uid)
+          workerSucceeded = false
+          if err.status == 409 {
+            let refreshOK = await sync(forceResync: true)
+            guard expectedRevision == revision else { return false }
+            if !refreshOK {
+              queueErrorPaused = true
+              return false
+            }
+          }
+          if expectedRevision == revision {
+            self.error = err.localizedDescription
+          }
         }
       } catch {
         guard expectedRevision == revision else { return false }
@@ -783,7 +1228,7 @@ final class YunleTodoStore: ObservableObject {
       migrationBackupToken = UUID().uuidString.lowercased()
       migrationBackupNeedsReselect = false
       migrationFiles = indexed
-      TodoAttachmentPreviewer.shared.invalidateSession()
+      TodoAttachmentPreviewer.shared.invalidateMigrationSession()
       error = nil
     } catch {
       if expected == revision { self.error = error.localizedDescription }
@@ -878,6 +1323,54 @@ final class YunleTodoStore: ObservableObject {
     return await sync()
   }
 
+  func refreshProfileIfNeeded(force: Bool = false, now: Date = .now) async {
+    restore()
+    guard let current = account, current.matchesIssuer else { return }
+    if !force {
+      if let updatedAt = current.profileUpdatedAt, now.timeIntervalSince(updatedAt) < Self.profileTTL {
+        return
+      }
+      if let attemptedAt = lastProfileAttemptAt, now.timeIntervalSince(attemptedAt) < Self.profileTTL {
+        return
+      }
+    }
+    if let profileRefreshTask {
+      await profileRefreshTask.value
+      return
+    }
+    lastProfileAttemptAt = now
+    let expectedRevision = revision
+    let expectedUID = current.uid
+    let task = Task<Void, Never> { @MainActor [weak self] in
+      guard let self else { return }
+      do {
+        let profile = try await self.authorized { session in
+          try await YunleTodoOAuth(transport: self.client.transport)
+            .fetchUserInfo(accessToken: session.access, expectedSubject: session.uid)
+        }
+        guard self.revision == expectedRevision,
+              var active = self.account,
+              active.uid == expectedUID else { return }
+        if profile.hasProfileClaims {
+          active.displayName = profile.displayName
+          active.avatarURL = profile.avatarURL
+        }
+        active.profileUpdatedAt = now
+        try? self.vault.save(active)
+        self.account = active
+        self.accountLabel = active.effectiveLabel
+        self.accountAvatarURL = active.avatarURL.flatMap(URL.init(string:))
+      } catch {
+        // Silent fallback: legacy sessions without `profile` scope or transient failures must never fail sync or disconnect.
+      }
+    }
+    profileRefreshTask = task
+    await task.value
+    if revision == expectedRevision {
+      profileRefreshTask = nil
+    }
+  }
+
   @discardableResult
   func sync(forceResync: Bool = false) async -> Bool {
     restore()
@@ -909,6 +1402,8 @@ final class YunleTodoStore: ObservableObject {
     var succeeded = false
     repeat {
       needsResync = false
+      let resyncSnapshot = tasksNeedingResyncBeforeDrain.subtracting(tasksInFlightAttachmentMutation)
+      let epochSnapshot = attachmentMutationEpochByTask
       do {
         var next = cursor
         var page: YunleTodoPage
@@ -927,8 +1422,25 @@ final class YunleTodoStore: ObservableObject {
         rebuildEffectiveRecords()
         reconcileReminders()
         processPendingNotificationActions()
+        let cachePersisted: Bool
         if let uid = account?.uid {
-          await persistCacheSnapshot(for: uid, expectedRevision: expected)
+          cachePersisted = await persistCacheSnapshot(for: uid, expectedRevision: expected)
+        } else {
+          cachePersisted = false
+        }
+        guard expected == revision else { return false }
+        if cachePersisted {
+          let clearable = resyncSnapshot.filter { taskID in
+            !tasksInFlightAttachmentMutation.contains(taskID)
+              && !quarantinedNullValueTaskIDs.contains(taskID)
+              && attachmentMutationEpochByTask[taskID] == epochSnapshot[taskID]
+          }
+          if !clearable.isEmpty {
+            tasksNeedingResyncBeforeDrain.subtract(clearable)
+            if let uid = account?.uid {
+              saveTasksNeedingResync(uid)
+            }
+          }
         }
       } catch is CancellationError {
         return false
@@ -946,8 +1458,80 @@ final class YunleTodoStore: ObservableObject {
   }
 
   private func mergeServerRecord(_ record: YunleTodoRecord) {
-    if let previous = serverRecords[record.id], previous.version > record.version { return }
+    let floorVersion = max(serverRecords[record.id]?.version ?? 0, quarantinedVersionByTask[record.id] ?? 0)
+    if record.version < floorVersion { return }
+    let previousAttachments = serverRecords[record.id].flatMap { prev -> [TodoCloudAttachment]? in
+      guard prev.kind == .task else { return nil }
+      return resolvedCloudAttachments(for: record.id, from: prev)
+    } ?? []
+    if record.kind == .task,
+       record.deletedAt == nil,
+       !Self.rawAttachmentsArray(in: record).valid {
+      quarantinedAttachmentTaskIDs.insert(record.id)
+      quarantinedVersionByTask[record.id] = max(quarantinedVersionByTask[record.id] ?? 0, record.version)
+      guard let incomingValue = record.value else {
+        // Malformed null value on a live task: keep existing server record, cache, and previews intact.
+        quarantinedNullValueTaskIDs.insert(record.id)
+        unfreezePendingMutations(for: record.id)
+        return
+      }
+      quarantinedNullValueTaskIDs.remove(record.id)
+      let displayAttachments: [TodoCloudAttachment]
+      if case .array = incomingValue["attachments"] {
+        let validIncoming = record.cloudAttachments
+        let validIDs = Set(validIncoming.map(\.id))
+        let preservedPrevious = previousAttachments.filter { !validIDs.contains($0.id) }
+        displayAttachments = validIncoming + preservedPrevious
+      } else {
+        displayAttachments = previousAttachments
+      }
+      let nextKeys = Set(displayAttachments.map(\.verificationIdentity))
+      let replaced = previousAttachments.filter { !nextKeys.contains($0.verificationIdentity) }
+      evictRemovedCloudAttachments(replaced, taskID: record.id, accountUID: account?.uid)
+      unrevokeActiveAttachments(displayAttachments, taskID: record.id)
+      quarantinedDisplayAttachmentsByTask[record.id] = displayAttachments
+      // Store unmodified incoming record so normal title/note mutations never resend synthesized fallback attachments.
+      serverRecords[record.id] = record
+      return
+    }
+
+    quarantinedAttachmentTaskIDs.remove(record.id)
+    quarantinedNullValueTaskIDs.remove(record.id)
+    quarantinedVersionByTask.removeValue(forKey: record.id)
+    quarantinedDisplayAttachmentsByTask.removeValue(forKey: record.id)
+    if serverRecords[record.id]?.kind == .task {
+      let removed: [TodoCloudAttachment]
+      if record.deletedAt != nil {
+        removed = previousAttachments
+        if let removedUploads = attachmentUploads.removeValue(forKey: record.id) {
+          let removedIDs = Set(removedUploads.map(\.id))
+          for uploadID in removedIDs {
+            uploadPayloads.removeValue(forKey: uploadID)
+          }
+          uploadPayloadOrder.removeAll { removedIDs.contains($0) }
+        }
+      } else {
+        let incomingKeys = Set(record.cloudAttachments.map(\.verificationIdentity))
+        removed = previousAttachments.filter {
+          !incomingKeys.contains($0.verificationIdentity)
+        }
+      }
+      evictRemovedCloudAttachments(removed, taskID: record.id, accountUID: account?.uid)
+    }
+    if record.kind == .task, record.deletedAt == nil {
+      unrevokeActiveAttachments(record.cloudAttachments, taskID: record.id)
+    }
     serverRecords[record.id] = record
+  }
+
+  private func unrevokeActiveAttachments(_ attachments: [TodoCloudAttachment], taskID: UUID) {
+    let activeUID = account?.uid
+    for att in attachments {
+      let deleting = activeUID.map { isDeleteInFlight("\($0):\(att.id)") } ?? false
+      if !deleting {
+        TodoAttachmentPreviewer.shared.unrevokeAttachment(TodoAttachmentItem(taskID: taskID, cloud: att).id)
+      }
+    }
   }
 
   // MARK: - Quick Capture Delivery Contract
@@ -1070,12 +1654,27 @@ final class YunleTodoStore: ObservableObject {
 
   func retry() async {
     guard let uid = account?.uid else { return }
+    let expectedRevision = revision
     error = nil
     if pendingFileUnavailable { loadPending(uid) }
     guard !pendingFileUnavailable else { return }
+    let hadExistingDrain = drainTask != nil
     queueErrorPaused = false
     _ = flushDrafts()
-    _ = await waitForQueueDrain()
+    if hadExistingDrain {
+      onJoinExistingDrainForTesting?()
+    }
+    let drained = await waitForQueueDrain()
+    if hadExistingDrain,
+       !drained,
+       expectedRevision == revision,
+       account?.uid == uid,
+       !pendingFileUnavailable,
+       !pendingQueue.isEmpty {
+      error = nil
+      queueErrorPaused = false
+      _ = await waitForQueueDrain()
+    }
   }
 
   // MARK: - Optimistic Task & List Actions
@@ -1128,10 +1727,21 @@ final class YunleTodoStore: ObservableObject {
 
   func deleteTask(_ id: UUID) {
     guard let task = records[id], task.kind == .task else { return }
+    guard enqueue([TodoQueuedMutation(recordID: id, kind: .task, operation: .delete)]) else { return }
     if undoRecurringBanner?.createdTaskID == id || undoRecurringBanner?.originalTaskID == id {
       undoRecurringBanner = nil
     }
-    _ = enqueue([TodoQueuedMutation(recordID: id, kind: .task, operation: .delete)])
+    if let removedUploads = attachmentUploads.removeValue(forKey: id) {
+      let removedIDs = Set(removedUploads.map(\.id))
+      for uploadID in removedIDs {
+        uploadPayloads.removeValue(forKey: uploadID)
+      }
+      uploadPayloadOrder.removeAll { removedIDs.contains($0) }
+    }
+    for attachment in task.cloudAttachments {
+      let itemID = TodoAttachmentItem(taskID: id, cloud: attachment).id
+      TodoAttachmentPreviewer.shared.evictAttachment(itemID)
+    }
   }
 
   func toggleCompletion(_ id: UUID, now: Date = .now) {
@@ -2260,8 +2870,1249 @@ final class YunleTodoStore: ObservableObject {
     )
   }
 
+  // MARK: - Cloud Attachments (COS Direct Upload & Cache)
+
+  private func resolvedCloudAttachments(for taskID: UUID, from record: YunleTodoRecord) -> [TodoCloudAttachment] {
+    if let display = quarantinedDisplayAttachmentsByTask[taskID] {
+      return display
+    }
+    return record.cloudAttachments
+  }
+
+  private func publishedCloudAttachments(for taskID: UUID) -> [TodoCloudAttachment] {
+    guard let record = records[taskID] else { return [] }
+    let all = resolvedCloudAttachments(for: taskID, from: record)
+    guard let hidden = prePublishAttachmentIDsByTask[taskID], !hidden.isEmpty else {
+      return all
+    }
+    return all.filter { !hidden.contains($0.id) }
+  }
+
+  func attachments(for taskID: UUID) -> [TodoAttachmentItem] {
+    let cloud = publishedCloudAttachments(for: taskID).map { TodoAttachmentItem(taskID: taskID, cloud: $0) }
+    let migrated = (migrationFiles[taskID] ?? []).map { TodoAttachmentItem(taskID: taskID, file: $0) }
+    return cloud + migrated
+  }
+
+  func attachmentCount(for taskID: UUID) -> Int {
+    let cloudCount = publishedCloudAttachments(for: taskID).count
+    let uploadCount = attachmentUploads[taskID]?.count ?? 0
+    let migratedCount = migrationFiles[taskID]?.count ?? 0
+    return cloudCount + uploadCount + migratedCount
+  }
+
   func attachmentNames(for taskID: UUID) -> [String] {
-    (migrationFiles[taskID] ?? []).map(\.filename)
+    let cloudNames = publishedCloudAttachments(for: taskID).map(\.filename)
+    let migratedNames = (migrationFiles[taskID] ?? []).map(\.filename)
+    return cloudNames + migratedNames
+  }
+
+  func isLiveTask(_ taskID: UUID) -> Bool {
+    guard let task = records[taskID] else { return false }
+    return task.kind == .task && task.deletedAt == nil
+  }
+
+  func remainingAttachmentCapacity(for taskID: UUID, releasingReservedCount: Int = 0) -> Int {
+    guard let task = records[taskID],
+          task.kind == .task,
+          task.deletedAt == nil else {
+      return 0
+    }
+    let cloudCount = publishedCloudAttachments(for: taskID).count
+    let activeUploads = (attachmentUploads[taskID] ?? []).filter {
+      if case .uploading = $0.state { return true }
+      return false
+    }.count
+    let activeReserved = max(0, (reservedIntakeCountByTask[taskID] ?? 0) - max(0, releasingReservedCount))
+    return max(0, TodoCloudAttachment.maxAttachmentsPerTask - cloudCount - activeUploads - activeReserved)
+  }
+
+  func remainingClipboardByteBudget() -> Int {
+    max(0, TodoImagePreparer.maxClipboardBatchBytes - reservedIntakeBytes)
+  }
+
+  @discardableResult
+  func reserveAttachmentIntake(count: Int, bytes: Int, for taskID: UUID, expectedSessionRevision: UUID) -> Bool {
+    guard expectedSessionRevision == revision,
+          expectedSessionRevision == sessionRevision,
+          isLiveTask(taskID) else {
+      return false
+    }
+    let safeCount = max(0, count)
+    let safeBytes = max(0, bytes)
+    if safeCount > 0 {
+      reservedIntakeCountByTask[taskID, default: 0] += safeCount
+    }
+    if safeBytes > 0 {
+      reservedIntakeBytes += safeBytes
+    }
+    return true
+  }
+
+  func releaseAttachmentIntake(count: Int, bytes: Int, for taskID: UUID, expectedSessionRevision: UUID) {
+    guard expectedSessionRevision == revision,
+          expectedSessionRevision == sessionRevision else {
+      return
+    }
+    let safeCount = max(0, count)
+    if safeCount > 0, let current = reservedIntakeCountByTask[taskID] {
+      let next = current - safeCount
+      reservedIntakeCountByTask[taskID] = next > 0 ? next : nil
+    }
+    let safeBytes = max(0, bytes)
+    if safeBytes > 0 {
+      reservedIntakeBytes = max(0, reservedIntakeBytes - safeBytes)
+    }
+  }
+
+  func uploadPreviewData(for uploadID: UUID) -> Data? {
+    uploadPayloads[uploadID]?.prepared.data
+  }
+
+  func canRetryAttachmentUpload(_ uploadID: UUID) -> Bool {
+    uploadPayloads[uploadID] != nil
+  }
+
+  func uploadPreparedImages(_ images: [TodoPreparedImage], to taskID: UUID) async {
+    guard !images.isEmpty,
+          let expectedUID = account?.uid,
+          let task = records[taskID],
+          task.kind == .task,
+          task.deletedAt == nil else {
+      return
+    }
+    let expectedRevision = revision
+
+    var queued: [(id: UUID, exceededLimit: Bool)] = []
+    queued.reserveCapacity(images.count)
+
+    for image in images {
+      let existingCloud = publishedCloudAttachments(for: taskID).count
+      let activeUploads = (attachmentUploads[taskID] ?? []).filter {
+        if case .uploading = $0.state { return true }
+        return false
+      }.count
+      let reservedIntake = reservedIntakeCountByTask[taskID] ?? 0
+      let exceededLimit = (existingCloud + activeUploads + reservedIntake) >= TodoCloudAttachment.maxAttachmentsPerTask
+      let uploadID = UUID()
+      let entry = TodoAttachmentUpload(
+        id: uploadID,
+        taskID: taskID,
+        filename: image.filename,
+        contentType: image.contentType,
+        size: image.size,
+        sha256: image.sha256,
+        width: image.width,
+        height: image.height,
+        state: exceededLimit
+          ? .failed(YunleTodoError(status: 409, code: "attachment_limit_exceeded").localizedDescription)
+          : .uploading
+      )
+      attachmentUploads[taskID, default: []].append(entry)
+      if !exceededLimit {
+        storeUploadPayload(TodoPendingUploadPayload(prepared: image, mutationID: UUID()), for: uploadID)
+      }
+      queued.append((uploadID, exceededLimit))
+    }
+
+    for item in queued where !item.exceededLimit {
+      guard expectedRevision == revision, account?.uid == expectedUID else { return }
+      await runTrackedAttachmentUpload(uploadID: item.id, taskID: taskID)
+    }
+  }
+
+  func retryAttachmentUpload(_ uploadID: UUID, taskID: UUID) async {
+    guard let existingEntry = attachmentUploads[taskID]?.first(where: { $0.id == uploadID }) else {
+      return
+    }
+    if case .uploading = existingEntry.state {
+      return
+    }
+    guard let payload = uploadPayloads[uploadID],
+          let task = records[taskID],
+          task.kind == .task,
+          task.deletedAt == nil,
+          serverRecords[taskID]?.deletedAt == nil else {
+      return
+    }
+    if let presignedID = payload.presignedAttachmentID,
+       let alreadyCommitted = resolvedCloudAttachments(for: taskID, from: task).first(where: {
+         $0.id == presignedID
+           && $0.size == payload.prepared.size
+           && $0.normalizedSHA256 == payload.prepared.sha256
+           && $0.contentType == payload.prepared.contentType
+       }),
+       isCloudAttachmentPresent(alreadyCommitted, on: taskID),
+       let uid = account?.uid {
+      let expectedRevision = revision
+      let wrote = await persistVerifiedCloudAttachmentToDiskCache(
+        payload.prepared.data,
+        attachment: alreadyCommitted,
+        taskID: taskID,
+        expectedRevision: expectedRevision,
+        expectedUID: uid
+      )
+      guard expectedRevision == revision, account?.uid == uid else { return }
+      if wrote && isCloudAttachmentPresent(alreadyCommitted, on: taskID) {
+        removeUploadEntry(uploadID, taskID: taskID, removePayload: true)
+      }
+      return
+    }
+    let cloudCount = publishedCloudAttachments(for: taskID).count
+    let activeOtherUploads = (attachmentUploads[taskID] ?? []).filter {
+      guard $0.id != uploadID else { return false }
+      if case .uploading = $0.state { return true }
+      return false
+    }.count
+    let reservedIntake = reservedIntakeCountByTask[taskID] ?? 0
+    if (cloudCount + activeOtherUploads + reservedIntake) >= TodoCloudAttachment.maxAttachmentsPerTask {
+      updateUploadState(
+        uploadID,
+        taskID: taskID,
+        state: .failed(YunleTodoError(status: 409, code: "attachment_limit_exceeded").localizedDescription)
+      )
+      return
+    }
+    updateUploadState(uploadID, taskID: taskID, state: .uploading)
+    await runTrackedAttachmentUpload(uploadID: uploadID, taskID: taskID)
+  }
+
+  private func runTrackedAttachmentUpload(uploadID: UUID, taskID: UUID) async {
+    let expectedRevision = revision
+    let token = UUID()
+    let task = Task<Void, Never> { @MainActor [weak self] in
+      guard let self else { return }
+      defer {
+        if self.revision == expectedRevision,
+           self.activeAttachmentUploads[uploadID]?.token == token {
+          self.activeAttachmentUploads.removeValue(forKey: uploadID)
+        }
+      }
+      await self.performAttachmentUpload(uploadID: uploadID, taskID: taskID)
+    }
+    activeAttachmentUploads[uploadID] = (token: token, task: task)
+    await withTaskCancellationHandler {
+      await task.value
+    } onCancel: {
+      task.cancel()
+    }
+  }
+
+  func dismissFailedAttachmentUpload(_ uploadID: UUID, taskID: UUID) {
+    if let existing = attachmentUploads[taskID]?.first(where: { $0.id == uploadID }),
+       case .uploading = existing.state {
+      return
+    }
+    removeUploadEntry(uploadID, taskID: taskID, removePayload: true)
+  }
+
+  func loadAttachmentBytes(for item: TodoAttachmentItem, forPreview: Bool = true) async throws -> Data {
+    switch item.source {
+    case .migration(let file):
+      return forPreview ? try file.verifiedPreviewBytes() : try file.verifiedBytes()
+    case .cloud(let cloud):
+      let expectedRevision = revision
+      guard let uid = account?.uid else {
+        throw YunleTodoError(status: 401, code: nil)
+      }
+      guard cloud.size > 0,
+            cloud.size <= TodoCloudAttachment.maxUploadBytes,
+            cloud.normalizedSHA256 != nil else {
+        throw YunleMigrationFile.BackupError.damagedAttachment
+      }
+      let deleteKey = "\(uid):\(cloud.id)"
+      guard !isDeleteInFlight(deleteKey),
+            isCloudAttachmentPresent(cloud, on: item.taskID) else {
+        throw CancellationError()
+      }
+
+      let diskCacheReady = await ensurePendingCleanupCompleted(for: uid)
+      let cacheEpoch = diskCacheReady ? attachmentDiskCache.currentEpoch(for: uid) : nil
+      guard revision == expectedRevision,
+            account?.uid == uid,
+            !isDeleteInFlight(deleteKey),
+            isCloudAttachmentPresent(cloud, on: item.taskID) else {
+        throw CancellationError()
+      }
+
+      let fallbackKey = memoryFallbackKey(accountUID: uid, attachment: cloud)
+      let initialMemoryFallback = verifiedAttachmentMemoryFallback[fallbackKey]
+
+      if diskCacheReady,
+         let cached = await attachmentDiskCache.readVerified(accountUID: uid, attachment: cloud) {
+        guard revision == expectedRevision,
+              account?.uid == uid,
+              !isDeleteInFlight(deleteKey),
+              isCloudAttachmentPresent(cloud, on: item.taskID) else {
+          throw CancellationError()
+        }
+        return cached
+      }
+
+      guard revision == expectedRevision,
+            account?.uid == uid,
+            !isDeleteInFlight(deleteKey),
+            isCloudAttachmentPresent(cloud, on: item.taskID) else {
+        throw CancellationError()
+      }
+
+      let currentMemoryFallback = verifiedAttachmentMemoryFallback[fallbackKey]
+      if let fallback = currentMemoryFallback ?? initialMemoryFallback {
+        let valid = await Task.detached(priority: .utility) {
+          cloud.verify(bytes: fallback)
+            && TodoImagePreparer.isSupportedDownloadedImage(fallback, expectedContentType: cloud.contentType)
+        }.value
+        try Task.checkCancellation()
+        guard revision == expectedRevision,
+              account?.uid == uid,
+              !isDeleteInFlight(deleteKey),
+              isCloudAttachmentPresent(cloud, on: item.taskID) else {
+          throw CancellationError()
+        }
+        if valid {
+          let healed: Bool
+          if verifiedAttachmentMemoryFallback[fallbackKey] != nil, diskCacheReady, let cacheEpoch {
+            healed = await attachmentDiskCache.writeVerified(fallback, accountUID: uid, attachment: cloud, expectedEpoch: cacheEpoch)
+          } else {
+            healed = false
+          }
+          guard revision == expectedRevision,
+                account?.uid == uid,
+                !isDeleteInFlight(deleteKey),
+                isCloudAttachmentPresent(cloud, on: item.taskID) else {
+            if revision == expectedRevision,
+               account?.uid == uid,
+               !isCloudAttachmentServerPresent(cloud, on: item.taskID) {
+              await attachmentDiskCache.remove(accountUID: uid, attachment: cloud)
+              removeVerifiedAttachmentMemoryFallback(accountUID: uid, attachment: cloud)
+            }
+            throw CancellationError()
+          }
+          if healed {
+            removeVerifiedAttachmentMemoryFallback(accountUID: uid, attachment: cloud)
+          }
+          return fallback
+        } else {
+          removeVerifiedAttachmentMemoryFallback(accountUID: uid, attachment: cloud)
+        }
+      }
+
+      guard revision == expectedRevision,
+            account?.uid == uid,
+            !isDeleteInFlight(deleteKey),
+            isCloudAttachmentPresent(cloud, on: item.taskID) else {
+        throw CancellationError()
+      }
+
+      let downloadKey = "\(uid):\(cloud.verificationIdentity)"
+      let downloadTask: Task<Data, Error>
+      if let existing = activeAttachmentDownloads[downloadKey] {
+        downloadTask = existing.task
+      } else {
+        let token = UUID()
+        let task = Task<Data, Error> { @MainActor [weak self] in
+          guard let self else { throw CancellationError() }
+          let isCurrentWorker: @MainActor () -> Bool = {
+            !Task.isCancelled
+              && self.revision == expectedRevision
+              && self.account?.uid == uid
+              && self.activeAttachmentDownloads[downloadKey]?.id == token
+              && !self.isDeleteInFlight(deleteKey)
+              && self.isCloudAttachmentPresent(cloud, on: item.taskID)
+          }
+          defer {
+            if self.revision == expectedRevision,
+               self.activeAttachmentDownloads[downloadKey]?.id == token {
+              self.activeAttachmentDownloads.removeValue(forKey: downloadKey)
+            }
+          }
+          let info = try await self.authorized { session in
+            try await self.client.presignAttachmentDownload(
+              attachmentID: cloud.id,
+              access: session.access,
+              uid: session.uid
+            )
+          }
+          guard isCurrentWorker() else {
+            throw CancellationError()
+          }
+          let downloadURL = try YunleTodoClient.validatedPresignedURL(
+            info.url,
+            expiresAt: info.expiresAt,
+            allowedHosts: self.client.allowedObjectHosts
+          )
+          let bytes = try await self.client.downloadObject(
+            from: downloadURL,
+            maxBytes: cloud.size,
+            expiresAt: info.expiresAt
+          )
+          guard isCurrentWorker() else {
+            throw CancellationError()
+          }
+          let valid = await Task.detached(priority: .utility) {
+            cloud.verify(bytes: bytes) && TodoImagePreparer.isSupportedDownloadedImage(bytes, expectedContentType: cloud.contentType)
+          }.value
+          guard valid else {
+            throw YunleMigrationFile.BackupError.damagedAttachment
+          }
+          guard isCurrentWorker() else {
+            throw CancellationError()
+          }
+          let writeAllowed = await self.ensurePendingCleanupCompleted(for: uid)
+          let cacheEpoch = writeAllowed ? self.attachmentDiskCache.currentEpoch(for: uid) : nil
+          guard isCurrentWorker() else {
+            throw CancellationError()
+          }
+          if writeAllowed, let cacheEpoch {
+            await self.attachmentDiskCache.writeVerified(bytes, accountUID: uid, attachment: cloud, expectedEpoch: cacheEpoch)
+          }
+          if !isCurrentWorker() {
+            if self.revision == expectedRevision,
+               self.account?.uid == uid,
+               !self.isCloudAttachmentServerPresent(cloud, on: item.taskID) {
+              await self.attachmentDiskCache.remove(accountUID: uid, attachment: cloud)
+            }
+            throw CancellationError()
+          }
+          return bytes
+        }
+        activeAttachmentDownloads[downloadKey] = (id: token, task: task)
+        downloadTask = task
+      }
+
+      let bytes = try await downloadTask.value
+      try Task.checkCancellation()
+      guard revision == expectedRevision,
+            account?.uid == uid,
+            !isDeleteInFlight(deleteKey),
+            isCloudAttachmentPresent(cloud, on: item.taskID) else {
+        throw CancellationError()
+      }
+      return bytes
+    }
+  }
+
+  func canExportAttachment(_ item: TodoAttachmentItem) -> Bool {
+    switch item.source {
+    case .migration:
+      return true
+    case .cloud(let cloud):
+      guard let uid = account?.uid else { return false }
+      let deleteKey = "\(uid):\(cloud.id)"
+      return !isDeleteInFlight(deleteKey) && isCloudAttachmentPresent(cloud, on: item.taskID)
+    }
+  }
+
+  func activeDeleteCount(for item: TodoAttachmentItem) -> Int {
+    switch item.source {
+    case .migration:
+      return 0
+    case .cloud(let cloud):
+      guard let uid = account?.uid else { return 0 }
+      return inFlightDeleteCounts["\(uid):\(cloud.id)"] ?? 0
+    }
+  }
+
+  private func isDeleteInFlight(_ deleteKey: String) -> Bool {
+    (inFlightDeleteCounts[deleteKey] ?? 0) > 0
+  }
+
+  private static func isCancellationError(_ error: Error) -> Bool {
+    error is CancellationError || (error as? URLError)?.code == .cancelled
+  }
+
+  @discardableResult
+  func deleteCloudAttachment(_ attachment: TodoCloudAttachment, from taskID: UUID) async -> Bool {
+    guard let expectedUID = account?.uid,
+          records[taskID]?.deletedAt == nil,
+          isCloudAttachmentConfirmedPresent(attachment, on: taskID) else { return false }
+    let expectedRevision = revision
+    let deleteKey = "\(expectedUID):\(attachment.id)"
+    let deletingItemID = TodoAttachmentItem(taskID: taskID, cloud: attachment).id
+    TodoAttachmentPreviewer.shared.beginPendingDelete(deletingItemID)
+    inFlightDeleteCounts[deleteKey, default: 0] += 1
+    defer {
+      if revision == expectedRevision {
+        TodoAttachmentPreviewer.shared.endPendingDelete(deletingItemID)
+        let next = (inFlightDeleteCounts[deleteKey] ?? 0) - 1
+        if next > 0 {
+          inFlightDeleteCounts[deleteKey] = next
+        } else {
+          inFlightDeleteCounts.removeValue(forKey: deleteKey)
+          if let serverTask = serverRecords[taskID],
+             serverTask.kind == .task,
+             serverTask.deletedAt == nil {
+            let matchingCurrent = resolvedCloudAttachments(for: taskID, from: serverTask)
+              .filter { $0.id == attachment.id }
+            unrevokeActiveAttachments(matchingCurrent, taskID: taskID)
+            let activeUID = account?.uid
+            for currentAtt in matchingCurrent {
+              let deleting = activeUID.map { isDeleteInFlight("\($0):\(currentAtt.id)") } ?? false
+              guard !deleting else { continue }
+              let currentItemID = TodoAttachmentItem(taskID: taskID, cloud: currentAtt).id
+              if currentItemID != deletingItemID {
+                TodoAttachmentPreviewer.shared.notifyDeleteEndedForRestoredIdentity(currentItemID)
+              }
+            }
+          }
+        }
+      }
+    }
+
+    let downloadPrefix = "\(expectedUID):\(attachment.id):"
+    for key in Array(activeAttachmentDownloads.keys) where key.hasPrefix(downloadPrefix) {
+      activeAttachmentDownloads[key]?.task.cancel()
+      activeAttachmentDownloads.removeValue(forKey: key)
+    }
+
+    let acquired = await acquireTaskSerialization(for: taskID, expectedRevision: expectedRevision, expectedUID: expectedUID)
+    guard acquired else { return false }
+    defer { finishAttachmentCommit(for: taskID, expectedRevision: expectedRevision) }
+
+    guard let current = records[taskID],
+          current.kind == .task,
+          current.deletedAt == nil,
+          isCloudAttachmentConfirmedPresent(attachment, on: taskID) else {
+      return false
+    }
+
+    let wasAlreadyNeedingResync = tasksNeedingResyncBeforeDrain.contains(taskID)
+    tasksNeedingResyncBeforeDrain.insert(taskID)
+    saveTasksNeedingResync(expectedUID)
+    attachmentMutationEpochByTask[taskID, default: 0] += 1
+    var attemptedDeleteRequest = false
+
+    do {
+      tasksInFlightAttachmentMutation.insert(taskID)
+      let reply: TodoAttachmentDeleteResponse = try await {
+        defer {
+          if revision == expectedRevision {
+            tasksInFlightAttachmentMutation.remove(taskID)
+          }
+        }
+        return try await authorized { session in
+          guard expectedRevision == revision,
+                account?.uid == expectedUID,
+                isCloudAttachmentConfirmedPresent(attachment, on: taskID) else {
+            throw CancellationError()
+          }
+          attemptedDeleteRequest = true
+          return try await client.deleteAttachment(
+            taskID: taskID,
+            attachmentID: attachment.id,
+            access: session.access,
+            uid: session.uid
+          )
+        }
+      }()
+      guard expectedRevision == revision, account?.uid == expectedUID else { return false }
+      let existingVersion = max(serverRecords[taskID]?.version ?? 0, quarantinedVersionByTask[taskID] ?? 0)
+      guard reply.record.id == taskID,
+            reply.record.kind == .task,
+            reply.record.version >= existingVersion,
+            Self.attachmentConfirmedAbsent(id: attachment.id, in: reply.record) else {
+        throw YunleTodoError(status: 502, code: nil)
+      }
+      mergeServerRecord(reply.record)
+      if let mergedTask = serverRecords[taskID],
+         !Self.attachmentConfirmedAbsent(id: attachment.id, in: mergedTask) {
+        throw YunleTodoError(status: 502, code: nil)
+      }
+      let evictedItemID = TodoAttachmentItem(taskID: taskID, cloud: attachment).id
+      TodoAttachmentPreviewer.shared.revokeAttachment(evictedItemID)
+      removeVerifiedAttachmentMemoryFallback(accountUID: expectedUID, attachment: attachment)
+      await attachmentDiskCache.remove(accountUID: expectedUID, attachment: attachment)
+      guard expectedRevision == revision, account?.uid == expectedUID else { return false }
+      rebuildEffectiveRecords()
+      reconcileReminders()
+      let cachePersisted = await persistCacheSnapshot(for: expectedUID, expectedRevision: expectedRevision)
+      guard expectedRevision == revision, account?.uid == expectedUID else { return false }
+      if cachePersisted && !wasAlreadyNeedingResync {
+        tasksNeedingResyncBeforeDrain.remove(taskID)
+        saveTasksNeedingResync(expectedUID)
+      }
+      return true
+    } catch where Self.isCancellationError(error) {
+      if !attemptedDeleteRequest,
+         !wasAlreadyNeedingResync,
+         expectedRevision == revision,
+         account?.uid == expectedUID {
+        tasksNeedingResyncBeforeDrain.remove(taskID)
+        saveTasksNeedingResync(expectedUID)
+      }
+      return false
+    } catch let err as YunleTodoError where [400, 401, 402, 403, 409, 413, 415].contains(err.status)
+      && err.code != "subject_mismatch" {
+      if expectedRevision == revision, account?.uid == expectedUID {
+        if !wasAlreadyNeedingResync {
+          tasksNeedingResyncBeforeDrain.remove(taskID)
+          saveTasksNeedingResync(expectedUID)
+        }
+        self.error = err.localizedDescription
+      }
+      return false
+    } catch {
+      let synced = await reconcileAmbiguousAttachmentMutation(
+        taskID: taskID,
+        expectedRevision: expectedRevision,
+        expectedUID: expectedUID
+      )
+      guard expectedRevision == revision, account?.uid == expectedUID else { return false }
+      if synced,
+         !quarantinedAttachmentTaskIDs.contains(taskID),
+         let serverTask = serverRecords[taskID],
+         Self.attachmentConfirmedAbsent(id: attachment.id, in: serverTask) {
+        let evictedItemID = TodoAttachmentItem(taskID: taskID, cloud: attachment).id
+        TodoAttachmentPreviewer.shared.revokeAttachment(evictedItemID)
+        removeVerifiedAttachmentMemoryFallback(accountUID: expectedUID, attachment: attachment)
+        await attachmentDiskCache.remove(accountUID: expectedUID, attachment: attachment)
+        return true
+      }
+      if expectedRevision == revision, account?.uid == expectedUID {
+        self.error = error.localizedDescription
+      }
+      return false
+    }
+  }
+
+  private func performAttachmentUpload(uploadID: UUID, taskID: UUID) async {
+    guard let expectedUID = account?.uid,
+          let initialPayload = uploadPayloads[uploadID] else {
+      return
+    }
+    let expectedRevision = revision
+
+    guard await waitForTaskPendingQueueToDrain(taskID: taskID, expectedRevision: expectedRevision, expectedUID: expectedUID) else {
+      if expectedRevision == revision, account?.uid == expectedUID {
+        let message = self.error ?? YunleTodoError(status: 409, code: "upload_incomplete").localizedDescription
+        updateUploadState(uploadID, taskID: taskID, state: .failed(message))
+      }
+      return
+    }
+
+    guard let currentTask = records[taskID],
+          currentTask.kind == .task,
+          currentTask.deletedAt == nil,
+          attachmentUploads[taskID]?.contains(where: { $0.id == uploadID }) == true else {
+      removeUploadEntry(uploadID, taskID: taskID, removePayload: true)
+      return
+    }
+
+    let prepared = initialPayload.prepared
+    let mutationID = initialPayload.mutationID
+
+    do {
+      var attachmentID = initialPayload.presignedAttachmentID
+      if !initialPayload.uploadCompleted || attachmentID == nil {
+        let presignPayload = TodoAttachmentPresignRequest(
+          mutationId: mutationID,
+          filename: prepared.filename,
+          contentType: prepared.contentType,
+          size: prepared.size,
+          sha256: prepared.sha256,
+          width: prepared.width,
+          height: prepared.height
+        )
+        let presigned = try await authorized { session in
+          try await client.presignAttachmentUpload(
+            taskID: taskID,
+            request: presignPayload,
+            access: session.access,
+            uid: session.uid
+          )
+        }
+        guard expectedRevision == revision,
+              account?.uid == expectedUID,
+              attachmentUploads[taskID]?.contains(where: { $0.id == uploadID }) == true else {
+          return
+        }
+        let cleanPresignedID = try YunleTodoClient.validatedAttachmentID(presigned.attachmentId)
+        attachmentID = cleanPresignedID
+        uploadPayloads[uploadID]?.presignedAttachmentID = cleanPresignedID
+
+        let uploadURL = try YunleTodoClient.validatedPresignedURL(
+          presigned.uploadUrl,
+          expiresAt: presigned.expiresAt,
+          allowedHosts: client.allowedObjectHosts
+        )
+        try Task.checkCancellation()
+        try await client.uploadObject(
+          to: uploadURL,
+          method: presigned.method ?? "PUT",
+          headers: presigned.headers,
+          contentType: prepared.contentType,
+          expiresAt: presigned.expiresAt,
+          data: prepared.data
+        )
+        guard expectedRevision == revision,
+              account?.uid == expectedUID,
+              attachmentUploads[taskID]?.contains(where: { $0.id == uploadID }) == true else {
+          return
+        }
+        uploadPayloads[uploadID]?.uploadCompleted = true
+      }
+
+      guard let resolvedAttachmentID = attachmentID else {
+        throw YunleTodoError(status: 502, code: "invalid_attachment_id")
+      }
+
+      let acquired = await acquireTaskSerialization(for: taskID, expectedRevision: expectedRevision, expectedUID: expectedUID)
+      guard acquired else {
+        if expectedRevision == revision,
+           account?.uid == expectedUID,
+           attachmentUploads[taskID]?.contains(where: { $0.id == uploadID }) == true {
+          let message = self.error ?? YunleTodoError(status: 409, code: "upload_incomplete").localizedDescription
+          updateUploadState(uploadID, taskID: taskID, state: .failed(message))
+        }
+        return
+      }
+      defer { finishAttachmentCommit(for: taskID, expectedRevision: expectedRevision) }
+
+      guard records[taskID]?.deletedAt == nil,
+            attachmentUploads[taskID]?.contains(where: { $0.id == uploadID }) == true else {
+        removeUploadEntry(uploadID, taskID: taskID, removePayload: true)
+        return
+      }
+
+      // Hide the committed attachment ID before awaiting cache persistence or commit so a concurrent
+      // background sync or search query cannot expose it before its verified bytes are on disk.
+      prePublishAttachmentIDsByTask[taskID, default: []].insert(resolvedAttachmentID)
+      defer {
+        if expectedRevision == revision,
+           var remainingHidden = prePublishAttachmentIDsByTask[taskID] {
+          remainingHidden.remove(resolvedAttachmentID)
+          prePublishAttachmentIDsByTask[taskID] = remainingHidden.isEmpty ? nil : remainingHidden
+        }
+      }
+
+      if let serverRecord = serverRecords[taskID],
+         let existingMatch = resolvedCloudAttachments(for: taskID, from: serverRecord).first(where: {
+           $0.id == resolvedAttachmentID
+             && $0.size == prepared.size
+             && $0.normalizedSHA256 == prepared.sha256
+             && $0.contentType == prepared.contentType
+         }) {
+        _ = await persistVerifiedCloudAttachmentToDiskCache(
+          prepared.data,
+          attachment: existingMatch,
+          taskID: taskID,
+          expectedRevision: expectedRevision,
+          expectedUID: expectedUID,
+          allowPendingEffectiveRebuild: true
+        )
+        guard expectedRevision == revision, account?.uid == expectedUID else { return }
+        if var remainingHidden = prePublishAttachmentIDsByTask[taskID] {
+          remainingHidden.remove(resolvedAttachmentID)
+          prePublishAttachmentIDsByTask[taskID] = remainingHidden.isEmpty ? nil : remainingHidden
+        }
+        removeUploadEntry(uploadID, taskID: taskID, removePayload: true)
+        rebuildEffectiveRecords()
+        reconcileReminders()
+        await persistCacheSnapshot(for: expectedUID, expectedRevision: expectedRevision)
+        return
+      }
+
+      let wasAlreadyNeedingResync = tasksNeedingResyncBeforeDrain.contains(taskID)
+      tasksNeedingResyncBeforeDrain.insert(taskID)
+      saveTasksNeedingResync(expectedUID)
+      attachmentMutationEpochByTask[taskID, default: 0] += 1
+
+      let committed: TodoAttachmentCommitResponse
+      do {
+        tasksInFlightAttachmentMutation.insert(taskID)
+        defer {
+          if revision == expectedRevision {
+            tasksInFlightAttachmentMutation.remove(taskID)
+          }
+        }
+        committed = try await authorized { session in
+          try await client.commitAttachmentUpload(
+            taskID: taskID,
+            attachmentID: resolvedAttachmentID,
+            mutationID: mutationID,
+            access: session.access,
+            uid: session.uid
+          )
+        }
+      } catch let err as YunleTodoError where ([400, 401, 402, 403, 404, 413, 415].contains(err.status) && err.code != "subject_mismatch")
+        || (err.status == 409 && (err.code == "upload_incomplete" || err.code == "attachment_limit_exceeded")) {
+        if expectedRevision == revision, account?.uid == expectedUID {
+          if !wasAlreadyNeedingResync {
+            tasksNeedingResyncBeforeDrain.remove(taskID)
+            saveTasksNeedingResync(expectedUID)
+          }
+          if err.status == 404 || (err.status == 409 && err.code == "upload_incomplete") {
+            uploadPayloads[uploadID]?.uploadCompleted = false
+            uploadPayloads[uploadID]?.presignedAttachmentID = nil
+          }
+        }
+        throw err
+      } catch where Self.isCancellationError(error) {
+        throw CancellationError()
+      } catch {
+        // Ambiguous commit (network drop / 5xx / generic 409 conflict): reconcile via sync while still holding per-task serialization
+        // even if the task was deleted locally while commit was in flight, so queued mutations never freeze stale versions.
+        _ = await reconcileAmbiguousAttachmentMutation(
+          taskID: taskID,
+          expectedRevision: expectedRevision,
+          expectedUID: expectedUID
+        )
+        guard expectedRevision == revision, account?.uid == expectedUID else {
+          return
+        }
+        guard records[taskID]?.deletedAt == nil,
+              attachmentUploads[taskID]?.contains(where: { $0.id == uploadID }) == true else {
+          removeUploadEntry(uploadID, taskID: taskID, removePayload: true)
+          return
+        }
+        if await completeReconciledAttachmentUpload(
+          uploadID: uploadID,
+          taskID: taskID,
+          resolvedAttachmentID: resolvedAttachmentID,
+          prepared: prepared,
+          expectedRevision: expectedRevision,
+          expectedUID: expectedUID,
+          wasAlreadyNeedingResync: wasAlreadyNeedingResync
+        ) {
+          return
+        }
+        throw error
+      }
+
+      guard expectedRevision == revision, account?.uid == expectedUID else {
+        return
+      }
+      // Validate the entire commit reply (live record, monotonic version, valid raw attachments array,
+      // exact single matching entry, and matching attachment metadata) BEFORE merging into serverRecords.
+      let existingVersion = max(serverRecords[taskID]?.version ?? 0, quarantinedVersionByTask[taskID] ?? 0)
+      let rawAttachments = Self.rawAttachmentsArray(in: committed.record)
+      let matchingRecordAttachments = committed.record.cloudAttachments.filter { $0.id == resolvedAttachmentID }
+      guard committed.record.id == taskID,
+            committed.record.kind == .task,
+            committed.record.deletedAt == nil,
+            committed.record.version >= existingVersion,
+            rawAttachments.present,
+            rawAttachments.valid,
+            matchingRecordAttachments.count == 1,
+            let recordAttachment = matchingRecordAttachments.first,
+            committed.attachment.id == resolvedAttachmentID,
+            committed.attachment.size == prepared.size,
+            committed.attachment.normalizedSHA256 == prepared.sha256,
+            committed.attachment.contentType == prepared.contentType,
+            recordAttachment.size == prepared.size,
+            recordAttachment.normalizedSHA256 == prepared.sha256,
+            recordAttachment.contentType == prepared.contentType else {
+        if await completeReconciledAttachmentUpload(
+          uploadID: uploadID,
+          taskID: taskID,
+          resolvedAttachmentID: resolvedAttachmentID,
+          prepared: prepared,
+          expectedRevision: expectedRevision,
+          expectedUID: expectedUID,
+          wasAlreadyNeedingResync: wasAlreadyNeedingResync
+        ) {
+          return
+        }
+        _ = await reconcileAmbiguousAttachmentMutation(
+          taskID: taskID,
+          expectedRevision: expectedRevision,
+          expectedUID: expectedUID
+        )
+        guard expectedRevision == revision, account?.uid == expectedUID else { return }
+        if await completeReconciledAttachmentUpload(
+          uploadID: uploadID,
+          taskID: taskID,
+          resolvedAttachmentID: resolvedAttachmentID,
+          prepared: prepared,
+          expectedRevision: expectedRevision,
+          expectedUID: expectedUID,
+          wasAlreadyNeedingResync: wasAlreadyNeedingResync
+        ) {
+          return
+        }
+        throw YunleTodoError(status: 502, code: nil)
+      }
+
+      // Merge verified committed.record and cache verified upload bytes before publishing the attachment ID.
+      mergeServerRecord(committed.record)
+      let cachePersisted = await persistCacheSnapshot(for: expectedUID, expectedRevision: expectedRevision)
+      guard expectedRevision == revision, account?.uid == expectedUID else { return }
+      if cachePersisted && !wasAlreadyNeedingResync {
+        tasksNeedingResyncBeforeDrain.remove(taskID)
+        saveTasksNeedingResync(expectedUID)
+      }
+      guard expectedRevision == revision, account?.uid == expectedUID else { return }
+
+      _ = await persistVerifiedCloudAttachmentToDiskCache(
+        prepared.data,
+        attachment: recordAttachment,
+        taskID: taskID,
+        expectedRevision: expectedRevision,
+        expectedUID: expectedUID,
+        allowPendingEffectiveRebuild: true
+      )
+      guard expectedRevision == revision, account?.uid == expectedUID else { return }
+
+      if var remainingHidden = prePublishAttachmentIDsByTask[taskID] {
+        remainingHidden.remove(resolvedAttachmentID)
+        prePublishAttachmentIDsByTask[taskID] = remainingHidden.isEmpty ? nil : remainingHidden
+      }
+      removeUploadEntry(uploadID, taskID: taskID, removePayload: true)
+      rebuildEffectiveRecords()
+      reconcileReminders()
+    } catch where Self.isCancellationError(error) {
+      guard expectedRevision == revision,
+            account?.uid == expectedUID,
+            attachmentUploads[taskID]?.contains(where: { $0.id == uploadID }) == true else {
+        return
+      }
+      updateUploadState(uploadID, taskID: taskID, state: .failed(String(appLocalized: "上传已取消，可点击重试。")))
+      return
+    } catch {
+      guard expectedRevision == revision,
+            account?.uid == expectedUID,
+            attachmentUploads[taskID]?.contains(where: { $0.id == uploadID }) == true else {
+        return
+      }
+      updateUploadState(uploadID, taskID: taskID, state: .failed(error.localizedDescription))
+    }
+  }
+
+  private func evictRemovedCloudAttachments(_ removed: [TodoCloudAttachment], taskID: UUID, accountUID: String?) {
+    guard !removed.isEmpty else { return }
+    for attachment in removed {
+      let itemID = TodoAttachmentItem(taskID: taskID, cloud: attachment).id
+      TodoAttachmentPreviewer.shared.revokeAttachment(itemID)
+      if let accountUID {
+        removeVerifiedAttachmentMemoryFallback(accountUID: accountUID, attachment: attachment)
+        let exactDownloadKey = "\(accountUID):\(attachment.verificationIdentity)"
+        if let worker = activeAttachmentDownloads.removeValue(forKey: exactDownloadKey) {
+          worker.task.cancel()
+        }
+        Task {
+          await attachmentDiskCache.remove(accountUID: accountUID, attachment: attachment)
+        }
+      }
+    }
+  }
+
+  private func memoryFallbackKey(accountUID: String, attachment: TodoCloudAttachment) -> String {
+    "\(accountUID):\(attachment.verificationIdentity)"
+  }
+
+  private func storeVerifiedAttachmentMemoryFallback(_ data: Data, accountUID: String, attachment: TodoCloudAttachment) {
+    guard data.count <= Self.maxMemoryFallbackBytes else { return }
+    let key = memoryFallbackKey(accountUID: accountUID, attachment: attachment)
+    if let existing = verifiedAttachmentMemoryFallback[key] {
+      verifiedAttachmentMemoryFallbackBytes -= existing.count
+      verifiedAttachmentMemoryFallbackOrder.removeAll { $0 == key }
+    }
+    while verifiedAttachmentMemoryFallbackBytes + data.count > Self.maxMemoryFallbackBytes,
+          !verifiedAttachmentMemoryFallbackOrder.isEmpty {
+      let oldest = verifiedAttachmentMemoryFallbackOrder.removeFirst()
+      if let evicted = verifiedAttachmentMemoryFallback.removeValue(forKey: oldest) {
+        verifiedAttachmentMemoryFallbackBytes = max(0, verifiedAttachmentMemoryFallbackBytes - evicted.count)
+      }
+    }
+    verifiedAttachmentMemoryFallback[key] = data
+    verifiedAttachmentMemoryFallbackOrder.append(key)
+    verifiedAttachmentMemoryFallbackBytes += data.count
+  }
+
+  private func removeVerifiedAttachmentMemoryFallback(accountUID: String, attachment: TodoCloudAttachment) {
+    let key = memoryFallbackKey(accountUID: accountUID, attachment: attachment)
+    if let removed = verifiedAttachmentMemoryFallback.removeValue(forKey: key) {
+      verifiedAttachmentMemoryFallbackBytes = max(0, verifiedAttachmentMemoryFallbackBytes - removed.count)
+      verifiedAttachmentMemoryFallbackOrder.removeAll { $0 == key }
+    }
+  }
+
+  private func hasPendingDeleteMutation(for taskID: UUID) -> Bool {
+    pendingQueue.contains { item in
+      if item.recordID == taskID, case .delete = item.operation { return true }
+      return false
+    }
+  }
+
+  private func persistVerifiedCloudAttachmentToDiskCache(
+    _ data: Data,
+    attachment: TodoCloudAttachment,
+    taskID: UUID,
+    expectedRevision: UUID,
+    expectedUID: String,
+    allowPendingEffectiveRebuild: Bool = false
+  ) async -> Bool {
+    let deleteKey = "\(expectedUID):\(attachment.id)"
+    let isPresentBeforeWrite = allowPendingEffectiveRebuild
+      ? (!hasPendingDeleteMutation(for: taskID) && isCloudAttachmentServerPresent(attachment, on: taskID))
+      : isCloudAttachmentPresent(attachment, on: taskID)
+    guard revision == expectedRevision,
+          account?.uid == expectedUID,
+          !isDeleteInFlight(deleteKey),
+          isPresentBeforeWrite else {
+      return false
+    }
+    let diskCacheReady = await ensurePendingCleanupCompleted(for: expectedUID)
+    let cacheEpoch = diskCacheReady ? attachmentDiskCache.currentEpoch(for: expectedUID) : nil
+    guard revision == expectedRevision,
+          account?.uid == expectedUID,
+          !isDeleteInFlight(deleteKey) else {
+      return false
+    }
+    let stillPresentBeforeWrite = allowPendingEffectiveRebuild
+      ? (!hasPendingDeleteMutation(for: taskID) && isCloudAttachmentServerPresent(attachment, on: taskID))
+      : isCloudAttachmentPresent(attachment, on: taskID)
+    guard stillPresentBeforeWrite else { return false }
+    let wroteToDisk: Bool
+    if diskCacheReady, let cacheEpoch {
+      wroteToDisk = await attachmentDiskCache.writeVerified(data, accountUID: expectedUID, attachment: attachment, expectedEpoch: cacheEpoch)
+    } else {
+      wroteToDisk = false
+    }
+    if revision == expectedRevision,
+       account?.uid == expectedUID,
+       !isCloudAttachmentServerPresent(attachment, on: taskID) {
+      await attachmentDiskCache.remove(accountUID: expectedUID, attachment: attachment)
+      removeVerifiedAttachmentMemoryFallback(accountUID: expectedUID, attachment: attachment)
+      return false
+    }
+    let isPresentAfterWrite = allowPendingEffectiveRebuild
+      ? (!hasPendingDeleteMutation(for: taskID) && isCloudAttachmentServerPresent(attachment, on: taskID))
+      : isCloudAttachmentPresent(attachment, on: taskID)
+    guard revision == expectedRevision,
+          account?.uid == expectedUID,
+          isPresentAfterWrite,
+          !isDeleteInFlight(deleteKey) else {
+      return false
+    }
+    if wroteToDisk {
+      removeVerifiedAttachmentMemoryFallback(accountUID: expectedUID, attachment: attachment)
+    } else {
+      storeVerifiedAttachmentMemoryFallback(data, accountUID: expectedUID, attachment: attachment)
+    }
+    return true
+  }
+
+  private static func rawAttachmentsArray(in record: YunleTodoRecord) -> (present: Bool, valid: Bool) {
+    guard let value = record.value else {
+      return (false, record.deletedAt != nil)
+    }
+    guard let raw = value["attachments"] else {
+      return (false, true)
+    }
+    switch raw {
+    case .null:
+      return (false, true)
+    case .array(let items):
+      return (true, items.count == record.cloudAttachments.count)
+    default:
+      return (true, false)
+    }
+  }
+
+  private static func attachmentConfirmedAbsent(id attachmentID: String, in record: YunleTodoRecord) -> Bool {
+    if record.deletedAt != nil { return true }
+    let raw = rawAttachmentsArray(in: record)
+    guard raw.valid else { return false }
+    return !record.cloudAttachments.contains(where: { $0.id == attachmentID })
+  }
+
+  private func reconcileAmbiguousAttachmentMutation(
+    taskID: UUID,
+    expectedRevision: UUID,
+    expectedUID: String
+  ) async -> Bool {
+    guard expectedRevision == revision, account?.uid == expectedUID else { return false }
+    tasksNeedingResyncBeforeDrain.insert(taskID)
+    saveTasksNeedingResync(expectedUID)
+    let synced = await sync(forceResync: true)
+    guard expectedRevision == revision, account?.uid == expectedUID else { return false }
+    return synced
+  }
+
+  private func completeReconciledAttachmentUpload(
+    uploadID: UUID,
+    taskID: UUID,
+    resolvedAttachmentID: String,
+    prepared: TodoPreparedImage,
+    expectedRevision: UUID,
+    expectedUID: String,
+    wasAlreadyNeedingResync: Bool
+  ) async -> Bool {
+    guard let serverRecord = serverRecords[taskID],
+          let reconciled = resolvedCloudAttachments(for: taskID, from: serverRecord).first(where: {
+            $0.id == resolvedAttachmentID
+              && $0.size == prepared.size
+              && $0.normalizedSHA256 == prepared.sha256
+              && $0.contentType == prepared.contentType
+          }) else {
+      return false
+    }
+    _ = await persistVerifiedCloudAttachmentToDiskCache(
+      prepared.data,
+      attachment: reconciled,
+      taskID: taskID,
+      expectedRevision: expectedRevision,
+      expectedUID: expectedUID,
+      allowPendingEffectiveRebuild: true
+    )
+    guard expectedRevision == revision, account?.uid == expectedUID else { return true }
+    if var remainingHidden = prePublishAttachmentIDsByTask[taskID] {
+      remainingHidden.remove(resolvedAttachmentID)
+      prePublishAttachmentIDsByTask[taskID] = remainingHidden.isEmpty ? nil : remainingHidden
+    }
+    removeUploadEntry(uploadID, taskID: taskID, removePayload: true)
+    rebuildEffectiveRecords()
+    reconcileReminders()
+    let snapshotPersisted = await persistCacheSnapshot(for: expectedUID, expectedRevision: expectedRevision)
+    guard expectedRevision == revision, account?.uid == expectedUID else { return true }
+    if snapshotPersisted && !wasAlreadyNeedingResync {
+      tasksNeedingResyncBeforeDrain.remove(taskID)
+      saveTasksNeedingResync(expectedUID)
+    }
+    return true
+  }
+
+  private func isCloudAttachmentServerPresent(_ attachment: TodoCloudAttachment, on taskID: UUID) -> Bool {
+    guard let serverTask = serverRecords[taskID],
+          serverTask.kind == .task,
+          serverTask.deletedAt == nil else {
+      return false
+    }
+    return resolvedCloudAttachments(for: taskID, from: serverTask).contains {
+      $0.matchesVerifiedMetadata(attachment)
+    }
+  }
+
+  private func isCloudAttachmentPresent(_ attachment: TodoCloudAttachment, on taskID: UUID) -> Bool {
+    guard let effectiveTask = records[taskID],
+          effectiveTask.kind == .task,
+          effectiveTask.deletedAt == nil,
+          isCloudAttachmentServerPresent(attachment, on: taskID) else {
+      return false
+    }
+    return resolvedCloudAttachments(for: taskID, from: effectiveTask).contains {
+      $0.matchesVerifiedMetadata(attachment)
+    }
+  }
+
+  private func isCloudAttachmentConfirmedPresent(_ attachment: TodoCloudAttachment, on taskID: UUID) -> Bool {
+    guard !quarantinedAttachmentTaskIDs.contains(taskID),
+          !quarantinedNullValueTaskIDs.contains(taskID),
+          let effectiveTask = records[taskID],
+          effectiveTask.kind == .task,
+          effectiveTask.deletedAt == nil,
+          let serverTask = serverRecords[taskID],
+          serverTask.kind == .task,
+          serverTask.deletedAt == nil,
+          Self.rawAttachmentsArray(in: serverTask).valid else {
+      return false
+    }
+    return serverTask.cloudAttachments.contains { $0.matchesVerifiedMetadata(attachment) }
+      && effectiveTask.cloudAttachments.contains { $0.matchesVerifiedMetadata(attachment) }
+  }
+
+  private func waitForTaskPendingQueueToDrain(taskID: UUID, expectedRevision: UUID, expectedUID: String) async -> Bool {
+    while pendingQueue.contains(where: { $0.recordID == taskID }) {
+      onEnterTaskSerializationWaitForTesting?(taskID)
+      let drained = await waitForQueueDrain()
+      guard expectedRevision == revision, account?.uid == expectedUID else {
+        return false
+      }
+      if !drained && pendingQueue.contains(where: { $0.recordID == taskID }) {
+        return false
+      }
+    }
+    return expectedRevision == revision && account?.uid == expectedUID
+  }
+
+  private func acquireTaskSerialization(for taskID: UUID, expectedRevision: UUID, expectedUID: String) async -> Bool {
+    while true {
+      guard expectedRevision == revision, account?.uid == expectedUID else {
+        return false
+      }
+      if attachmentCommitActive.contains(taskID) {
+        await waitForAttachmentCommit(taskID: taskID, expectedRevision: expectedRevision)
+        continue
+      }
+      if pendingQueue.contains(where: { $0.recordID == taskID }) {
+        guard await waitForTaskPendingQueueToDrain(taskID: taskID, expectedRevision: expectedRevision, expectedUID: expectedUID) else {
+          return false
+        }
+        continue
+      }
+      attachmentCommitActive.insert(taskID)
+      return true
+    }
+  }
+
+  private func waitForAttachmentCommit(taskID: UUID, expectedRevision: UUID) async {
+    guard expectedRevision == revision, attachmentCommitActive.contains(taskID) else { return }
+    onEnterTaskSerializationWaitForTesting?(taskID)
+    await withCheckedContinuation { continuation in
+      attachmentCommitWaiters[taskID, default: []].append(continuation)
+    }
+  }
+
+  private func finishAttachmentCommit(for taskID: UUID, expectedRevision: UUID) {
+    guard expectedRevision == revision else { return }
+    attachmentCommitActive.remove(taskID)
+    let waiters = attachmentCommitWaiters.removeValue(forKey: taskID) ?? []
+    for waiter in waiters {
+      waiter.resume()
+    }
+  }
+
+  private func storeUploadPayload(_ payload: TodoPendingUploadPayload, for uploadID: UUID) {
+    uploadPayloads[uploadID] = payload
+    uploadPayloadOrder.removeAll { $0 == uploadID }
+    uploadPayloadOrder.append(uploadID)
+  }
+
+  private func enforceRetainedFailedPayloadBudget() {
+    let failedIDs = uploadPayloadOrder.filter { id in
+      guard let entry = attachmentUploads.values.joined().first(where: { $0.id == id }) else {
+        return true
+      }
+      if case .failed = entry.state { return true }
+      return false
+    }
+    var count = failedIDs.count
+    var totalBytes = failedIDs.reduce(0) { $0 + (uploadPayloads[$1]?.prepared.size ?? 0) }
+    for id in failedIDs {
+      guard count > Self.maxRetainedFailedPayloads || totalBytes > Self.maxRetainedFailedBytes else {
+        break
+      }
+      let size = uploadPayloads[id]?.prepared.size ?? 0
+      uploadPayloads.removeValue(forKey: id)
+      uploadPayloadOrder.removeAll { $0 == id }
+      count -= 1
+      totalBytes -= size
+    }
+  }
+
+  private func updateUploadState(_ uploadID: UUID, taskID: UUID, state: TodoAttachmentUpload.State) {
+    guard var list = attachmentUploads[taskID],
+          let idx = list.firstIndex(where: { $0.id == uploadID }) else { return }
+    list[idx].state = state
+    attachmentUploads[taskID] = list
+    if case .failed = state {
+      enforceRetainedFailedPayloadBudget()
+    }
+  }
+
+  private func removeUploadEntry(_ uploadID: UUID, taskID: UUID, removePayload: Bool) {
+    if removePayload {
+      uploadPayloads.removeValue(forKey: uploadID)
+      uploadPayloadOrder.removeAll { $0 == uploadID }
+    }
+    guard var list = attachmentUploads[taskID] else { return }
+    list.removeAll { $0.id == uploadID }
+    if list.isEmpty {
+      attachmentUploads.removeValue(forKey: taskID)
+    } else {
+      attachmentUploads[taskID] = list
+    }
   }
 
   /// Incomplete tasks in My Day or already overdue, shown as the Dock badge when signed in.

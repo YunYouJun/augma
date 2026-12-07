@@ -2,6 +2,70 @@ import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct TodoQuickLookPresentationState: Equatable {
+  struct RevocationEffects: Equatable {
+    var cancelPending = false
+    var clearDisplayed = false
+  }
+
+  var displayedAttachmentID: String?
+  var displayedTaskID: UUID?
+  var pendingAttachmentID: String?
+  var pendingRequestToken: UUID?
+  var quickLookURL: URL?
+  var quickLookURLs: [URL] = []
+
+  mutating func beginRequest(attachmentID: String, token: UUID) {
+    pendingAttachmentID = attachmentID
+    pendingRequestToken = token
+  }
+
+  @discardableResult
+  mutating func completeRequest(token: UUID, attachmentID: String, taskID: UUID, url: URL) -> Bool {
+    guard pendingRequestToken == token else { return false }
+    pendingAttachmentID = nil
+    pendingRequestToken = nil
+    displayedAttachmentID = attachmentID
+    displayedTaskID = taskID
+    quickLookURLs = [url]
+    quickLookURL = url
+    return true
+  }
+
+  mutating func clearPendingIfMatching(_ token: UUID) {
+    guard pendingRequestToken == token else { return }
+    pendingAttachmentID = nil
+    pendingRequestToken = nil
+  }
+
+  mutating func clearDisplayed() {
+    displayedAttachmentID = nil
+    displayedTaskID = nil
+    quickLookURL = nil
+    quickLookURLs = []
+  }
+
+  mutating func clearAll() {
+    pendingAttachmentID = nil
+    pendingRequestToken = nil
+    clearDisplayed()
+  }
+
+  mutating func applyRevocations(_ revoked: Set<String>) -> RevocationEffects {
+    var effects = RevocationEffects()
+    if let pending = pendingAttachmentID, revoked.contains(pending) {
+      pendingAttachmentID = nil
+      pendingRequestToken = nil
+      effects.cancelPending = true
+    }
+    if let displayed = displayedAttachmentID, revoked.contains(displayed) {
+      clearDisplayed()
+      effects.clearDisplayed = true
+    }
+    return effects
+  }
+}
+
 struct YunleTodoView: View {
   enum Presentation {
     case standaloneWindow
@@ -30,12 +94,16 @@ struct YunleTodoView: View {
   @State private var mergingListToInbox: YunleTodoRecord?
   @State private var deletingRecord: YunleTodoRecord?
   @State private var lightbox: TodoLightboxPresentation?
-  @State private var quickLookURL: URL?
-  @State private var quickLookURLs: [URL] = []
+  @State private var quickLookState = TodoQuickLookPresentationState()
   @State private var quickLookOwnerID = UUID()
+  @State private var quickLookRequestTask: Task<Void, Never>?
   @State private var attachmentError: String?
+  @State private var pickingImages = false
+  @State private var pickingImagesTarget: (taskID: UUID, sessionRevision: UUID)?
+  @State private var deletingAttachment: (taskID: UUID, attachment: TodoCloudAttachment)?
 
   @FocusState private var quickAddFocused: Bool
+  @FocusState private var embeddedSearchFocused: Bool
   @Environment(\.scenePhase) private var scenePhase
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -62,26 +130,33 @@ struct YunleTodoView: View {
       store.handleEnvironmentTimeChange()
       consumePendingFocus()
       consumePendingAbout()
-      if store.connected { await store.syncIfStale() }
+      if store.connected {
+        await store.syncIfStale()
+        await store.refreshProfileIfNeeded()
+      }
       consumePendingFocus()
       consumePendingAbout()
     }
     .onChange(of: scenePhase) { _, phase in
       if phase == .active {
         store.handleEnvironmentTimeChange()
-        if store.connected { Task { await store.syncIfStale() } }
+        if store.connected {
+          Task {
+            await store.syncIfStale()
+            await store.refreshProfileIfNeeded()
+          }
+        }
       } else if phase == .background || phase == .inactive {
         _ = store.flushDrafts()
       }
     }
     .onChange(of: store.connected) { _, connected in
       if !connected {
-        selectedTaskID = nil
-        scope = .myDay
-        lightbox = nil
-        quickLookURL = nil
-        quickLookURLs = []
+        resetSessionPresentationState()
       }
+    }
+    .onChange(of: store.sessionRevision) { _, _ in
+      resetSessionPresentationState()
     }
     .onChange(of: store.pendingFocusTaskID) { _, _ in
       consumePendingFocus()
@@ -106,16 +181,37 @@ struct YunleTodoView: View {
         }
       }
     }
-    .onChange(of: quickLookURL) { _, url in
+    .onChange(of: quickLookState.quickLookURL) { _, url in
       if url == nil {
-        quickLookURLs = []
+        quickLookState.clearDisplayed()
+        TodoAttachmentPreviewer.shared.removeQuickLookFiles(ownedBy: quickLookOwnerID)
+      }
+    }
+    .onChange(of: store.records) { _, records in
+      if let taskID = quickLookState.displayedTaskID {
+        let task = records[taskID]
+        if task == nil || task?.deletedAt != nil {
+          quickLookState.clearDisplayed()
+          TodoAttachmentPreviewer.shared.removeQuickLookFiles(ownedBy: quickLookOwnerID)
+        }
+      }
+    }
+    .onReceive(TodoAttachmentPreviewer.shared.$revokedAttachmentIDs) { revoked in
+      let effects = quickLookState.applyRevocations(revoked)
+      if effects.cancelPending {
+        quickLookRequestTask?.cancel()
+        quickLookRequestTask = nil
+        TodoAttachmentPreviewer.shared.cancelPendingQuickLookRequest(for: quickLookOwnerID)
+      }
+      if effects.clearDisplayed {
         TodoAttachmentPreviewer.shared.removeQuickLookFiles(ownedBy: quickLookOwnerID)
       }
     }
     .onDisappear {
-      quickLookURL = nil
-      quickLookURLs = []
-      TodoAttachmentPreviewer.shared.removeQuickLookFiles(ownedBy: quickLookOwnerID)
+      quickLookRequestTask?.cancel()
+      quickLookRequestTask = nil
+      quickLookState.clearAll()
+      TodoAttachmentPreviewer.shared.cancelQuickLookRequests(for: quickLookOwnerID)
     }
     .sheet(item: $listSheet) { target in
       TodoNamePromptSheet(target: target, store: store)
@@ -131,12 +227,27 @@ struct YunleTodoView: View {
     .sheet(item: $lightbox) { presentation in
       TodoImageLightboxView(
         presentation: presentation,
+        loadBytes: { item in
+          try await store.loadAttachmentBytes(for: item, forPreview: true)
+        },
+        canExport: { item in
+          store.canExportAttachment(item)
+        },
         onSave: { saveAttachment($0) },
         onQuickLook: { item in
           lightbox = nil
           openQuickLook(item)
         }
       )
+    }
+    .fileImporter(isPresented: $pickingImages, allowedContentTypes: [.image], allowsMultipleSelection: true) { result in
+      let captured = pickingImagesTarget
+      pickingImagesTarget = nil
+      guard case .success(let urls) = result,
+            let target = captured else {
+        return
+      }
+      importImageURLs(urls, for: target.taskID, expectedSessionRevision: target.sessionRevision)
     }
     .fileImporter(isPresented: $choosingBackup, allowedContentTypes: [.json]) { result in
       if case .success(let url) = result {
@@ -217,7 +328,24 @@ struct YunleTodoView: View {
         }
       }
     }
-    .alert("无法预览附件", isPresented: Binding(get: { attachmentError != nil }, set: { if !$0 { attachmentError = nil } })) {
+    .confirmationDialog(
+      "确认删除附件？",
+      isPresented: Binding(get: { deletingAttachment != nil }, set: { if !$0 { deletingAttachment = nil } }),
+      titleVisibility: .visible
+    ) {
+      if let target = deletingAttachment {
+        Button("删除附件", role: .destructive) {
+          deletingAttachment = nil
+          Task {
+            _ = await store.deleteCloudAttachment(target.attachment, from: target.taskID)
+          }
+        }
+      }
+      Button("取消", role: .cancel) { deletingAttachment = nil }
+    } message: {
+      Text(deletingAttachment?.attachment.filename ?? "")
+    }
+    .alert("附件操作失败", isPresented: Binding(get: { attachmentError != nil }, set: { if !$0 { attachmentError = nil } })) {
       Button("好", role: .cancel) { attachmentError = nil }
     } message: {
       Text(attachmentError ?? "")
@@ -282,13 +410,54 @@ struct YunleTodoView: View {
     store.currentDayStart
   }
 
+  private var canHandleImagePasteShortcut: Bool {
+    guard let selectedTaskID, store.isLiveTask(selectedTaskID) else { return false }
+    return store.connected
+      && !embeddedSearchFocused
+      && lightbox == nil
+      && listSheet == nil
+      && !importingGroupConfig
+      && !showingAbout
+      && !choosingBackup
+      && !pickingImages
+      && deletingRecord == nil
+      && deletingAttachment == nil
+      && mergingListToInbox == nil
+      && attachmentError == nil
+      && configExportError == nil
+      && quickLookState.quickLookURL == nil
+  }
+
   @ViewBuilder
   private var workspace: some View {
     let now = referenceDate
-    if presentation == .standaloneWindow {
-      standaloneWorkspace(now: now)
-    } else {
-      embeddedWorkspace(now: now)
+    Group {
+      if presentation == .standaloneWindow {
+        standaloneWorkspace(now: now)
+      } else {
+        embeddedWorkspace(now: now)
+      }
+    }
+    .background {
+      TodoImagePasteMonitor(
+        isEnabled: canHandleImagePasteShortcut,
+        maxInputCount: {
+          guard let taskID = selectedTaskID, store.isLiveTask(taskID) else { return nil }
+          return store.remainingAttachmentCapacity(for: taskID)
+        },
+        maxInputBytes: {
+          store.remainingClipboardByteBudget()
+        }
+      ) { inputs, exceededLimit, tooLargeError in
+        guard let taskID = selectedTaskID, store.isLiveTask(taskID) else { return }
+        uploadClipboardInputs(
+          inputs,
+          to: taskID,
+          expectedSessionRevision: store.sessionRevision,
+          preExceededLimit: exceededLimit,
+          preTooLargeError: tooLargeError
+        )
+      }
     }
   }
 
@@ -301,7 +470,7 @@ struct YunleTodoView: View {
         .navigationTitle(scopeTitle)
         .navigationSubtitle(scopeSubtitle(now: now))
         .searchable(text: $search, placement: .toolbar, prompt: Text("搜索标题、备注、子步骤或附件"))
-        .quickLookPreview($quickLookURL, in: quickLookURLs)
+        .quickLookPreview($quickLookState.quickLookURL, in: quickLookState.quickLookURLs)
     }
     .inspector(isPresented: $inspectorPresented) {
       todoInspector(now: now)
@@ -379,7 +548,7 @@ struct YunleTodoView: View {
         RoundedRectangle(cornerRadius: 14, style: .continuous)
           .stroke(Color.primary.opacity(0.08), lineWidth: 1)
       }
-      .quickLookPreview($quickLookURL, in: quickLookURLs)
+      .quickLookPreview($quickLookState.quickLookURL, in: quickLookState.quickLookURLs)
       .onAppear { embeddedContainerWidth = totalWidth }
       .onChange(of: totalWidth) { _, newWidth in embeddedContainerWidth = newWidth }
     }
@@ -419,6 +588,7 @@ struct YunleTodoView: View {
       TextField("搜索标题、备注、子步骤或附件", text: $search)
         .textFieldStyle(.roundedBorder)
         .frame(maxWidth: 220)
+        .focused($embeddedSearchFocused)
         .accessibilityIdentifier("todo-embedded-search")
 
       if scope == .myDay { suggestionsToolbarButton }
@@ -500,6 +670,27 @@ struct YunleTodoView: View {
       onSaveAttachment: { item in
         saveAttachment(item)
       },
+      onPasteImage: {
+        guard let taskID = selectedTaskID else { return }
+        pasteImagesFromClipboard(for: taskID, expectedSessionRevision: store.sessionRevision, showEmptyAlert: true)
+      },
+      onPickImages: {
+        guard let taskID = selectedTaskID else { return }
+        pickingImagesTarget = (taskID, store.sessionRevision)
+        pickingImages = true
+      },
+      onDropStartedLoads: { targetTaskID, targetSessionRevision, startedLoads, exceeded in
+        uploadStartedDropLoads(
+          startedLoads,
+          preExceededLimit: exceeded,
+          to: targetTaskID,
+          expectedSessionRevision: targetSessionRevision
+        )
+      },
+      onDeleteAttachment: { attachment in
+        guard let taskID = selectedTaskID else { return }
+        deletingAttachment = (taskID, attachment)
+      },
       onConfirmDelete: { record in
         deletingRecord = record
       }
@@ -574,6 +765,11 @@ struct YunleTodoView: View {
     if let label = store.accountLabel {
       Menu {
         Text(label)
+        if let uid = store.currentAccountUID, uid != label {
+          Text(uid)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
         Divider()
         Button("关联迁移附件…") { choosingBackup = true }
           .disabled(store.working)
@@ -592,10 +788,21 @@ struct YunleTodoView: View {
           showingAbout = true
         }
         Divider()
+        Button("切换云乐坊账号") {
+          Task { await store.signIn(switchAccount: true) }
+        }
+        .disabled(store.working)
         Button("断开连接", role: .destructive) { store.disconnect() }
           .disabled(store.working)
       } label: {
-        Label(label, systemImage: "person.crop.circle")
+        if let avatarURL = store.accountAvatarURL {
+          HStack(spacing: 6) {
+            TodoAccountAvatarView(url: avatarURL, size: 16)
+            Text(label)
+          }
+        } else {
+          Label(label, systemImage: "person.crop.circle")
+        }
       }
       .help("云乐坊账号与备份")
       .accessibilityIdentifier("todo-account-menu")
@@ -738,26 +945,478 @@ struct YunleTodoView: View {
     }
   }
 
+  private func resetSessionPresentationState() {
+    selectedTaskID = nil
+    scope = .myDay
+    lightbox = nil
+    quickLookRequestTask?.cancel()
+    quickLookRequestTask = nil
+    quickLookState.clearAll()
+    TodoAttachmentPreviewer.shared.cancelQuickLookRequests(for: quickLookOwnerID)
+    pickingImages = false
+    pickingImagesTarget = nil
+    deletingAttachment = nil
+    deletingRecord = nil
+  }
+
+  static func shouldSurfaceQuickLookError(
+    sessionMatches: Bool,
+    isTaskLive: Bool,
+    isActiveRequest: Bool,
+    isRevoked: Bool,
+    canExport: Bool
+  ) -> Bool {
+    sessionMatches && isTaskLive && isActiveRequest && !isRevoked && canExport
+  }
+
+  static func shouldSurfaceSaveAttachmentError(
+    sessionMatches: Bool,
+    isTaskLive: Bool,
+    isRevoked: Bool,
+    canExport: Bool
+  ) -> Bool {
+    sessionMatches && isTaskLive && !isRevoked && canExport
+  }
+
   private func openQuickLook(_ item: TodoAttachmentItem) {
-    do {
-      let url = try TodoAttachmentPreviewer.shared.prepareQuickLookURL(for: item, ownerID: quickLookOwnerID)
-      TodoAttachmentPreviewer.shared.removeQuickLookFiles(ownedBy: quickLookOwnerID, except: url)
-      quickLookURLs = [url]
-      quickLookURL = url
-    } catch {
-      attachmentError = error.localizedDescription
+    let expectedSessionRevision = store.sessionRevision
+    quickLookRequestTask?.cancel()
+    let requestToken = TodoAttachmentPreviewer.shared.beginQuickLookRequest(for: quickLookOwnerID)
+    quickLookState.beginRequest(attachmentID: item.id, token: requestToken)
+    quickLookRequestTask = Task {
+      defer {
+        quickLookState.clearPendingIfMatching(requestToken)
+        if quickLookState.pendingRequestToken == nil {
+          quickLookRequestTask = nil
+        }
+      }
+      do {
+        let bytes = try await store.loadAttachmentBytes(for: item, forPreview: true)
+        try Task.checkCancellation()
+        guard Self.shouldSurfaceQuickLookError(
+          sessionMatches: store.sessionRevision == expectedSessionRevision,
+          isTaskLive: store.isLiveTask(item.taskID),
+          isActiveRequest: quickLookState.pendingRequestToken == requestToken,
+          isRevoked: TodoAttachmentPreviewer.shared.revokedAttachmentIDs.contains(item.id),
+          canExport: store.canExportAttachment(item)
+        ) else {
+          return
+        }
+        let url = try TodoAttachmentPreviewer.shared.prepareQuickLookURL(
+          for: item,
+          bytes: bytes,
+          ownerID: quickLookOwnerID,
+          requestToken: requestToken
+        )
+        TodoAttachmentPreviewer.shared.removeQuickLookFiles(ownedBy: quickLookOwnerID, except: url)
+        _ = quickLookState.completeRequest(token: requestToken, attachmentID: item.id, taskID: item.taskID, url: url)
+      } catch is CancellationError {
+        return
+      } catch {
+        if Self.shouldSurfaceQuickLookError(
+          sessionMatches: store.sessionRevision == expectedSessionRevision,
+          isTaskLive: store.isLiveTask(item.taskID),
+          isActiveRequest: quickLookState.pendingRequestToken == requestToken,
+          isRevoked: TodoAttachmentPreviewer.shared.revokedAttachmentIDs.contains(item.id),
+          canExport: store.canExportAttachment(item)
+        ) {
+          attachmentError = error.localizedDescription
+        }
+      }
     }
   }
 
   private func saveAttachment(_ item: TodoAttachmentItem) {
-    do {
-      let data = try item.file.verifiedBytes()
-      let panel = NSSavePanel()
-      panel.nameFieldStringValue = item.filename
-      guard panel.runModal() == .OK, let url = panel.url else { return }
-      try data.write(to: url, options: .atomic)
-    } catch {
-      attachmentError = error.localizedDescription
+    let expectedSessionRevision = store.sessionRevision
+    Task {
+      do {
+        let data = try await store.loadAttachmentBytes(for: item, forPreview: false)
+        guard Self.shouldSurfaceSaveAttachmentError(
+          sessionMatches: store.sessionRevision == expectedSessionRevision,
+          isTaskLive: store.isLiveTask(item.taskID),
+          isRevoked: TodoAttachmentPreviewer.shared.revokedAttachmentIDs.contains(item.id),
+          canExport: store.canExportAttachment(item)
+        ) else {
+          return
+        }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = item.filename
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard Self.shouldSurfaceSaveAttachmentError(
+          sessionMatches: store.sessionRevision == expectedSessionRevision,
+          isTaskLive: store.isLiveTask(item.taskID),
+          isRevoked: TodoAttachmentPreviewer.shared.revokedAttachmentIDs.contains(item.id),
+          canExport: store.canExportAttachment(item)
+        ) else {
+          return
+        }
+        try data.write(to: url, options: .atomic)
+      } catch is CancellationError {
+        return
+      } catch {
+        if Self.shouldSurfaceSaveAttachmentError(
+          sessionMatches: store.sessionRevision == expectedSessionRevision,
+          isTaskLive: store.isLiveTask(item.taskID),
+          isRevoked: TodoAttachmentPreviewer.shared.revokedAttachmentIDs.contains(item.id),
+          canExport: store.canExportAttachment(item)
+        ) {
+          attachmentError = error.localizedDescription
+        }
+      }
+    }
+  }
+
+  private func pasteImagesFromClipboard(for taskID: UUID, expectedSessionRevision: UUID, showEmptyAlert: Bool) {
+    guard store.isLiveTask(taskID) else { return }
+    let remaining = store.remainingAttachmentCapacity(for: taskID)
+    let remainingBytes = store.remainingClipboardByteBudget()
+    let batch = TodoImagePreparer.extractClipboardBatch(
+      from: .general,
+      requireImageOnly: false,
+      maxCount: remaining,
+      maxTotalBytes: remainingBytes
+    )
+    guard !batch.inputs.isEmpty || batch.exceededLimit || batch.tooLargeError != nil else {
+      if showEmptyAlert {
+        attachmentError = TodoImagePreparationError.emptyClipboard.localizedDescription
+      }
+      return
+    }
+    uploadClipboardInputs(
+      batch.inputs,
+      to: taskID,
+      expectedSessionRevision: expectedSessionRevision,
+      preExceededLimit: batch.exceededLimit,
+      preTooLargeError: batch.tooLargeError
+    )
+  }
+
+  private func importImageURLs(_ urls: [URL], for taskID: UUID, expectedSessionRevision: UUID) {
+    let inputs = urls.map { TodoClipboardRawInput.fileURL($0) }
+    uploadClipboardInputs(inputs, to: taskID, expectedSessionRevision: expectedSessionRevision)
+  }
+
+  static func admitClipboardInputs(
+    _ inputs: [TodoClipboardRawInput],
+    remainingCapacity: Int
+  ) -> (admitted: [TodoClipboardRawInput], exceededLimit: Bool) {
+    let clamped = max(0, remainingCapacity)
+    guard clamped > 0 else {
+      return ([], !inputs.isEmpty)
+    }
+    if inputs.count <= clamped {
+      return (inputs, false)
+    }
+    return (Array(inputs.prefix(clamped)), true)
+  }
+
+  private func uploadClipboardInputs(
+    _ inputs: [TodoClipboardRawInput],
+    to taskID: UUID,
+    expectedSessionRevision: UUID,
+    preExceededLimit: Bool = false,
+    preTooLargeError: TodoImagePreparationError? = nil
+  ) {
+    let initialCapacity = store.remainingAttachmentCapacity(for: taskID)
+    let admission = Self.admitClipboardInputs(inputs, remainingCapacity: initialCapacity)
+    let exceeded = preExceededLimit || admission.exceededLimit
+    runBoundedAttachmentUploads(
+      admission.admitted,
+      preExceededLimit: exceeded,
+      preTooLargeError: preTooLargeError,
+      to: taskID,
+      expectedSessionRevision: expectedSessionRevision,
+      itemByteSize: { input in
+        if case .data(let data, _) = input { return data.count }
+        return 0
+      }
+    ) { input, usedFilenames in
+      await Task.detached(priority: .userInitiated) {
+        var nextUsed = usedFilenames
+        do {
+          let prepared = try TodoImagePreparer.prepareOne(input, usedFilenames: &nextUsed, now: .now)
+          return .success((prepared, nextUsed))
+        } catch {
+          return .failure(error)
+        }
+      }.value
+    }
+  }
+
+  @MainActor
+  static func processDroppedAttachmentLoads(
+    _ startedLoads: [TodoStartedDropLoad],
+    preExceededLimit: Bool,
+    store: YunleTodoStore,
+    taskID: UUID,
+    expectedSessionRevision: UUID
+  ) async -> Error? {
+    let cancelLoads: ([TodoStartedDropLoad]) -> Void = { loads in
+      for load in loads {
+        load.cancel()
+      }
+    }
+
+    guard !startedLoads.isEmpty else {
+      guard store.sessionRevision == expectedSessionRevision, store.isLiveTask(taskID) else {
+        return nil
+      }
+      return preExceededLimit
+        ? YunleTodoError(status: 409, code: "attachment_limit_exceeded")
+        : nil
+    }
+
+    let invalidationToken = store.registerSessionInvalidationHandler(
+      expectedSessionRevision: expectedSessionRevision
+    ) {
+      cancelLoads(startedLoads)
+    }
+    defer {
+      if let invalidationToken {
+        store.unregisterSessionInvalidationHandler(invalidationToken)
+      }
+      cancelLoads(startedLoads)
+    }
+    guard invalidationToken != nil else {
+      return nil
+    }
+
+    let intakeBatch = TodoPendingIntakeBatch(startedLoads)
+    var usedFilenames: Set<String> = Set(store.attachmentNames(for: taskID))
+      .union((store.attachmentUploads[taskID] ?? []).map(\.filename))
+    var firstError: Error? = preExceededLimit
+      ? YunleTodoError(status: 409, code: "attachment_limit_exceeded")
+      : nil
+
+    for offset in 0..<startedLoads.count {
+      guard store.sessionRevision == expectedSessionRevision,
+            let currentTask = store.records[taskID],
+            currentTask.deletedAt == nil else {
+        cancelLoads(intakeBatch.takeRemaining(from: offset))
+        return nil
+      }
+      guard let loadHandle = intakeBatch.take(at: offset),
+            let loaded = await loadHandle.awaitValue() else {
+        // Non-image files (e.g., PDF advertising public.file-url) must not consume or reserve slots.
+        continue
+      }
+      guard store.sessionRevision == expectedSessionRevision,
+            store.records[taskID]?.deletedAt == nil else {
+        if case .success(let staged) = loaded {
+          TodoImagePreparer.cleanupStagedDropInput(staged)
+        }
+        cancelLoads(intakeBatch.takeRemaining(from: offset + 1))
+        return nil
+      }
+
+      switch loaded {
+      case .failure(let error):
+        if firstError == nil {
+          firstError = error
+        }
+        continue
+      case .success(let staged):
+        guard store.remainingAttachmentCapacity(for: taskID) > 0 else {
+          TodoImagePreparer.cleanupStagedDropInput(staged)
+          if firstError == nil {
+            firstError = YunleTodoError(status: 409, code: "attachment_limit_exceeded")
+          }
+          cancelLoads(intakeBatch.takeRemaining(from: offset + 1))
+          return (store.sessionRevision == expectedSessionRevision && store.isLiveTask(taskID))
+            ? firstError
+            : nil
+        }
+
+        let currentUsedFilenames = usedFilenames
+        let outcome: Result<(TodoPreparedImage, Set<String>), Error> = await Task.detached(priority: .userInitiated) {
+          var nextUsed = currentUsedFilenames
+          do {
+            let prepared = try TodoImagePreparer.prepareStagedDropInput(staged, usedFilenames: &nextUsed, now: .now)
+            return .success((prepared, nextUsed))
+          } catch {
+            return .failure(error)
+          }
+        }.value
+
+        guard store.sessionRevision == expectedSessionRevision,
+              store.records[taskID]?.deletedAt == nil else {
+          cancelLoads(intakeBatch.takeRemaining(from: offset + 1))
+          return nil
+        }
+
+        switch outcome {
+        case .failure(let error):
+          if firstError == nil {
+            firstError = error
+          }
+        case .success(let (prepared, nextUsed)):
+          guard store.remainingAttachmentCapacity(for: taskID) > 0 else {
+            if firstError == nil {
+              firstError = YunleTodoError(status: 409, code: "attachment_limit_exceeded")
+            }
+            cancelLoads(intakeBatch.takeRemaining(from: offset + 1))
+            return (store.sessionRevision == expectedSessionRevision && store.isLiveTask(taskID))
+              ? firstError
+              : nil
+          }
+          usedFilenames = nextUsed
+          await store.uploadPreparedImages([prepared], to: taskID)
+        }
+      }
+    }
+
+    guard store.sessionRevision == expectedSessionRevision,
+          store.isLiveTask(taskID) else {
+      return nil
+    }
+    return firstError
+  }
+
+  private func uploadStartedDropLoads(
+    _ startedLoads: [TodoStartedDropLoad],
+    preExceededLimit: Bool,
+    to taskID: UUID,
+    expectedSessionRevision: UUID
+  ) {
+    let earlyToken = store.registerSessionInvalidationHandler(
+      expectedSessionRevision: expectedSessionRevision
+    ) {
+      for load in startedLoads {
+        load.cancel()
+      }
+    }
+    guard earlyToken != nil else { return }
+    Task {
+      defer {
+        if let earlyToken {
+          store.unregisterSessionInvalidationHandler(earlyToken)
+        }
+      }
+      if let err = await Self.processDroppedAttachmentLoads(
+        startedLoads,
+        preExceededLimit: preExceededLimit,
+        store: store,
+        taskID: taskID,
+        expectedSessionRevision: expectedSessionRevision
+      ),
+      store.sessionRevision == expectedSessionRevision,
+      store.isLiveTask(taskID) {
+        attachmentError = err.localizedDescription
+      }
+    }
+  }
+
+  private func runBoundedAttachmentUploads<Item>(
+    _ admitted: [Item],
+    preExceededLimit: Bool,
+    preTooLargeError: TodoImagePreparationError? = nil,
+    to taskID: UUID,
+    expectedSessionRevision: UUID,
+    itemByteSize: (Item) -> Int = { _ in 0 },
+    onAbortRemaining: (([Item]) -> Void)? = nil,
+    prepareItem: @escaping @MainActor (Item, Set<String>) async -> Result<(TodoPreparedImage, Set<String>), Error>?
+  ) {
+    guard !admitted.isEmpty else {
+      guard store.sessionRevision == expectedSessionRevision, store.isLiveTask(taskID) else {
+        return
+      }
+      if let preTooLargeError {
+        attachmentError = preTooLargeError.localizedDescription
+      } else if preExceededLimit {
+        attachmentError = YunleTodoError(status: 409, code: "attachment_limit_exceeded").localizedDescription
+      }
+      return
+    }
+
+    let admittedCount = admitted.count
+    let admittedSizes = admitted.map(itemByteSize)
+    let totalReservedCount = admittedCount
+    let totalReservedBytes = admittedSizes.reduce(0, +)
+    let intakeBatch = TodoPendingIntakeBatch(admitted)
+    guard store.reserveAttachmentIntake(
+      count: totalReservedCount,
+      bytes: totalReservedBytes,
+      for: taskID,
+      expectedSessionRevision: expectedSessionRevision
+    ) else {
+      onAbortRemaining?(intakeBatch.takeRemaining(from: 0))
+      return
+    }
+
+    Task {
+      var remainingCount = totalReservedCount
+      var remainingBytes = totalReservedBytes
+      defer {
+        if remainingCount > 0 || remainingBytes > 0 {
+          store.releaseAttachmentIntake(
+            count: remainingCount,
+            bytes: remainingBytes,
+            for: taskID,
+            expectedSessionRevision: expectedSessionRevision
+          )
+        }
+      }
+      var usedFilenames: Set<String> = Set(store.attachmentNames(for: taskID))
+        .union((store.attachmentUploads[taskID] ?? []).map(\.filename))
+      var firstError: Error? = (preTooLargeError as Error?)
+        ?? (preExceededLimit ? YunleTodoError(status: 409, code: "attachment_limit_exceeded") : nil)
+
+      for offset in 0..<admittedCount {
+        let itemBytes = admittedSizes[offset]
+        guard store.sessionRevision == expectedSessionRevision,
+              let currentTask = store.records[taskID],
+              currentTask.deletedAt == nil else {
+          onAbortRemaining?(intakeBatch.takeRemaining(from: offset))
+          return
+        }
+        guard store.remainingAttachmentCapacity(for: taskID, releasingReservedCount: 1) > 0 else {
+          if firstError == nil {
+            firstError = YunleTodoError(status: 409, code: "attachment_limit_exceeded")
+          }
+          onAbortRemaining?(intakeBatch.takeRemaining(from: offset))
+          break
+        }
+
+        var outcome: Result<(TodoPreparedImage, Set<String>), Error>?
+        do {
+          if let item = intakeBatch.take(at: offset) {
+            outcome = await prepareItem(item, usedFilenames)
+          }
+        }
+        remainingCount = max(0, remainingCount - 1)
+        remainingBytes = max(0, remainingBytes - itemBytes)
+        store.releaseAttachmentIntake(
+          count: 1,
+          bytes: itemBytes,
+          for: taskID,
+          expectedSessionRevision: expectedSessionRevision
+        )
+        guard let outcome else {
+          continue
+        }
+
+        guard store.sessionRevision == expectedSessionRevision,
+              store.records[taskID]?.deletedAt == nil else {
+          onAbortRemaining?(intakeBatch.takeRemaining(from: offset + 1))
+          return
+        }
+
+        switch outcome {
+        case .success(let (prepared, nextUsed)):
+          usedFilenames = nextUsed
+          await store.uploadPreparedImages([prepared], to: taskID)
+        case .failure(let error):
+          if firstError == nil {
+            firstError = error
+          }
+        }
+      }
+
+      if store.sessionRevision == expectedSessionRevision,
+         store.isLiveTask(taskID),
+         let firstError {
+        attachmentError = firstError.localizedDescription
+      }
     }
   }
 
@@ -1228,6 +1887,35 @@ private struct TodoGroupConfigImportSheet: View {
     } catch {
       fileError = error.localizedDescription
     }
+  }
+}
+
+@MainActor
+final class TodoPendingIntakeBatch<Item> {
+  private var items: [Item?]
+  var count: Int { items.count }
+
+  init(_ items: [Item]) {
+    self.items = items.map { Optional($0) }
+  }
+
+  func take(at index: Int) -> Item? {
+    guard items.indices.contains(index) else { return nil }
+    let value = items[index]
+    items[index] = nil
+    return value
+  }
+
+  func takeRemaining(from startIndex: Int) -> [Item] {
+    guard startIndex < items.count else { return [] }
+    var remaining: [Item] = []
+    for index in max(0, startIndex)..<items.count {
+      if let item = items[index] {
+        remaining.append(item)
+        items[index] = nil
+      }
+    }
+    return remaining
   }
 }
 

@@ -88,6 +88,7 @@ enum TodoRecurrenceEngine {
     nextValue.removeValue(forKey: "completedDateTime")
     nextValue.removeValue(forKey: "myDayDate")
     nextValue.removeValue(forKey: "myDayAddedAt")
+    nextValue.removeValue(forKey: "attachments")
 
     if let nextReminderValue {
       nextValue["isReminderOn"] = .bool(true)

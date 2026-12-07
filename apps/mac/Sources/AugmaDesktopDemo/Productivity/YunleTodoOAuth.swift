@@ -52,6 +52,13 @@ private final class TodoAuthWindow: NSObject, ASWebAuthenticationPresentationCon
   }
 }
 
+struct YunleUserProfile: Equatable, Sendable {
+  let sub: String
+  let displayName: String?
+  let avatarURL: String?
+  let hasProfileClaims: Bool
+}
+
 struct YunleTodoOAuth {
   #if AUGMA_TODO_DEVELOPMENT
   static let issuer = "https://auth.yunle.localhost:3460/api/auth"
@@ -61,6 +68,7 @@ struct YunleTodoOAuth {
   static let clientID = "augma-todo-macos"
   static let callback = "fun.yunle.augma.todo:/oauth/callback"
   static let resource = "https://todo-api.yunle.fun"
+  static let scopes = "openid profile offline_access todos:read todos:write"
   static var invalid: YunleTodoError { YunleTodoError(status: 401, code: nil) }
   let transport: @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
@@ -82,19 +90,33 @@ struct YunleTodoOAuth {
     return code
   }
 
+  static func authorizeURL(state: String, nonce: String, verifier: String, switchAccount: Bool = false) -> URL {
+    var url = URLComponents(string: Self.issuer + "/oauth2/authorize")!
+    let challenge = Data(SHA256.hash(data: Data(verifier.utf8))).url64
+    let params: [(String, String)] = [
+      ("client_id", Self.clientID),
+      ("redirect_uri", Self.callback),
+      ("response_type", "code"),
+      ("code_challenge_method", "S256"),
+      ("code_challenge", challenge),
+      ("state", state),
+      ("nonce", nonce),
+      ("scope", Self.scopes),
+      ("resource", Self.resource),
+      ("prompt", switchAccount ? "login consent select_account" : "consent"),
+    ]
+    url.queryItems = params.map { URLQueryItem(name: $0.0, value: $0.1) }
+    return url.url!
+  }
+
   @MainActor
-  func login() async throws -> YunleAccount {
+  func login(switchAccount: Bool = false) async throws -> YunleAccount {
     guard let anchor = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.orderedWindows.first(where: { $0.isVisible && $0.canBecomeMain }) else {
       throw YunleTodoError(status: 503, code: nil)
     }
     let verifier = try random(), state = try random(), nonce = try random()
-    var url = URLComponents(string: Self.issuer + "/oauth2/authorize")!
-    let params = ["client_id": Self.clientID, "redirect_uri": Self.callback, "response_type": "code",
-                  "code_challenge_method": "S256", "code_challenge": Data(SHA256.hash(data: Data(verifier.utf8))).url64,
-                  "state": state, "nonce": nonce, "scope": "openid offline_access todos:read todos:write",
-                  "resource": Self.resource, "prompt": "login consent select_account"]
-    url.queryItems = params.map { URLQueryItem(name: $0.key, value: $0.value) }
-    let returned = try await TodoAuthWindow(anchor: anchor).open(url.url!)
+    let authorizeURL = Self.authorizeURL(state: state, nonce: nonce, verifier: verifier, switchAccount: switchAccount)
+    let returned = try await TodoAuthWindow(anchor: anchor).open(authorizeURL)
     let code = try Self.code(from: returned, state: state)
     return try await exchange(code: code, verifier: verifier, nonce: nonce)
   }
@@ -105,9 +127,64 @@ struct YunleTodoOAuth {
 
   func refresh(_ current: YunleAccount) async throws -> YunleAccount {
     guard current.matchesIssuer else { throw Self.invalid }
-    let next = try await token(["grant_type": "refresh_token", "refresh_token": current.refresh], nonce: nil)
+    var next = try await token(["grant_type": "refresh_token", "refresh_token": current.refresh], nonce: nil)
     guard next.uid == current.uid else { throw Self.invalid }
+    next.displayName = current.displayName
+    next.avatarURL = current.avatarURL
+    next.profileUpdatedAt = current.profileUpdatedAt
     return next
+  }
+
+  func fetchUserInfo(accessToken: String, expectedSubject: String) async throws -> YunleUserProfile {
+    var request = URLRequest(url: URL(string: Self.issuer + "/oauth2/userinfo")!, cachePolicy: .reloadIgnoringLocalCacheData)
+    request.timeoutInterval = 10
+    request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+    request.setValue("application/json", forHTTPHeaderField: "Accept")
+    let (data, response) = try await transport(request)
+    guard let http = response as? HTTPURLResponse, http.url == request.url else { throw Self.invalid }
+    guard (200..<300).contains(http.statusCode) else { throw YunleTodoError(status: http.statusCode, code: nil) }
+    guard let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let sub = (dict["sub"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !sub.isEmpty, sub == expectedSubject else {
+      throw Self.invalid
+    }
+    let hasProfileClaims = dict["name"] != nil
+      || dict["nickname"] != nil
+      || dict["preferred_username"] != nil
+      || dict["picture"] != nil
+    let displayName = [dict["name"], dict["nickname"], dict["preferred_username"]]
+      .compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .first(where: { !$0.isEmpty })
+    let avatarURL = Self.sanitizeAvatarURL(dict["picture"] as? String)
+    return YunleUserProfile(sub: sub, displayName: displayName, avatarURL: avatarURL, hasProfileClaims: hasProfileClaims)
+  }
+
+  static func sanitizeAvatarURL(_ raw: String?) -> String? {
+    guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !trimmed.isEmpty,
+          trimmed.count <= 512,
+          let components = URLComponents(string: trimmed),
+          components.user == nil,
+          components.password == nil,
+          let scheme = components.scheme?.lowercased(),
+          let host = components.host?.lowercased(),
+          !host.isEmpty else {
+      return nil
+    }
+    if scheme == "https" {
+      return components.url?.absoluteString
+    }
+    if scheme == "http",
+       let issuerHost = URL(string: Self.issuer)?.host?.lowercased(),
+       isLoopbackHost(issuerHost),
+       isLoopbackHost(host) {
+      return components.url?.absoluteString
+    }
+    return nil
+  }
+
+  private static func isLoopbackHost(_ host: String) -> Bool {
+    host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]" || host.hasSuffix(".localhost")
   }
 
   private func request<T: Decodable>(_ url: String, body: [String: String]? = nil) async throws -> T {

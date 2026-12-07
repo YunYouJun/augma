@@ -1,16 +1,51 @@
 import SwiftUI
 
+struct TodoAccountAvatarView: View {
+  let url: URL?
+  var size: CGFloat = 18
+
+  var body: some View {
+    Group {
+      if let url {
+        AsyncImage(url: url) { phase in
+          if case .success(let image) = phase {
+            image
+              .resizable()
+              .scaledToFill()
+              .clipShape(Circle())
+          } else {
+            fallback
+          }
+        }
+      } else {
+        fallback
+      }
+    }
+    .frame(width: size, height: size)
+  }
+
+  private var fallback: some View {
+    Image(systemName: "person.crop.circle")
+      .resizable()
+      .scaledToFit()
+      .foregroundStyle(.secondary)
+  }
+}
+
 struct YunleConnectionControls: View {
   @ObservedObject var store: YunleTodoStore
   var sending = false
   var body: some View {
     Group {
       Button(store.connected ? String(appLocalized: "切换云乐坊账号") : String(appLocalized: "登录云乐坊")) {
-        Task { await store.signIn() }
+        Task { await store.signIn(switchAccount: store.connected) }
       }
       .disabled(store.working || sending)
       if let label = store.accountLabel {
-        Text(label).fontWeight(.medium)
+        HStack(spacing: 6) {
+          TodoAccountAvatarView(url: store.accountAvatarURL, size: 18)
+          Text(label).fontWeight(.medium)
+        }
         Picker("快速记录默认清单", selection: $store.selectedListID) {
           Text("收集箱").tag("")
           if !store.selectedListID.isEmpty, !store.lists.contains(where: { $0.id.uuidString.lowercased() == store.selectedListID }) {
@@ -28,7 +63,13 @@ struct YunleConnectionControls: View {
       if store.working { ProgressView().controlSize(.small) }
       if let error = store.error { Text(error).foregroundStyle(.red).font(.callout).textSelection(.enabled) }
     }
-    .task { store.restore(); if store.connected, !store.hasSynced { await store.sync() } }
+    .task {
+      store.restore()
+      if store.connected {
+        if !store.hasSynced { await store.sync() }
+        await store.refreshProfileIfNeeded()
+      }
+    }
   }
 }
 

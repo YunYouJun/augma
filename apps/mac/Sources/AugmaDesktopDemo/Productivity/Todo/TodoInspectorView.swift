@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -12,6 +13,10 @@ struct TodoInspectorView: View {
   let onOpenLightbox: ([TodoAttachmentItem], Int) -> Void
   let onQuickLook: (TodoAttachmentItem) -> Void
   let onSaveAttachment: (TodoAttachmentItem) -> Void
+  var onPasteImage: () -> Void = {}
+  var onPickImages: () -> Void = {}
+  var onDropStartedLoads: @MainActor (UUID, UUID, [TodoStartedDropLoad], Bool) -> Void = { _, _, _, _ in }
+  var onDeleteAttachment: (TodoCloudAttachment) -> Void = { _ in }
   let onConfirmDelete: (YunleTodoRecord) -> Void
 
   @State private var draftSessionKey: String = ""
@@ -35,6 +40,7 @@ struct TodoInspectorView: View {
   @State private var addingToCalendar = false
   @State private var detectedURLs: [URL] = []
   @State private var linkDetectionTaskID: UUID?
+  @State private var isAttachmentDropTargeted = false
 
   @FocusState private var titleFocused: Bool
   @FocusState private var noteFocused: Bool
@@ -49,7 +55,7 @@ struct TodoInspectorView: View {
 
   private var attachments: [TodoAttachmentItem] {
     guard let task else { return [] }
-    return (store.migrationFiles[task.id] ?? []).map { TodoAttachmentItem(taskID: task.id, file: $0) }
+    return store.attachments(for: task.id)
   }
 
   private struct TodoLinkScanInput: Equatable {
@@ -207,9 +213,7 @@ struct TodoInspectorView: View {
         headerCard(for: task)
         stepsCard(for: task)
         planningCard(for: task)
-        if !attachments.isEmpty || store.migrationBackupNeedsReselect {
-          attachmentsCard(for: task)
-        }
+        attachmentsCard(for: task)
         notesCard(for: task)
       }
       .padding(12)
@@ -866,29 +870,95 @@ struct TodoInspectorView: View {
   private func attachmentsCard(for task: YunleTodoRecord) -> some View {
     let imageItems = attachments.filter(\.isImage)
     let otherItems = attachments.filter { !$0.isImage }
+    let uploads = store.attachmentUploads[task.id] ?? []
+    let totalCount = attachments.count + uploads.count
 
     return VStack(alignment: .leading, spacing: 10) {
-      HStack {
+      HStack(spacing: 8) {
         Text("附件").font(.subheadline.weight(.medium))
-        Spacer()
-        if !attachments.isEmpty {
-          Text("\(attachments.count)")
+        if totalCount > 0 {
+          Text("\(totalCount)")
             .font(.caption)
             .monospacedDigit()
             .foregroundStyle(.secondary)
         }
+        Spacer()
+        Button {
+          onPasteImage()
+        } label: {
+          Label("粘贴图片", systemImage: "doc.on.clipboard")
+            .labelStyle(.iconOnly)
+            .font(.caption)
+        }
+        .buttonStyle(.borderless)
+        .help("从剪贴板粘贴图片（⌘V）")
+        .accessibilityLabel("粘贴图片")
+        .accessibilityIdentifier("todo-inspector-paste-image")
+
+        Button {
+          onPickImages()
+        } label: {
+          Label("添加图片", systemImage: "photo.badge.plus")
+            .labelStyle(.iconOnly)
+            .font(.caption)
+        }
+        .buttonStyle(.borderless)
+        .help("选择本地图片上传…")
+        .accessibilityLabel("添加图片")
+        .accessibilityIdentifier("todo-inspector-add-image")
       }
 
-      if !imageItems.isEmpty {
+      if imageItems.isEmpty && otherItems.isEmpty && uploads.isEmpty {
+        HStack(spacing: 8) {
+          Image(systemName: "photo.on.rectangle.angled")
+            .font(.caption)
+            .foregroundStyle(isAttachmentDropTargeted ? Color.augmaAccent : Color.secondary)
+          Text("按 ⌘V 粘贴截图，或拖入图片")
+            .font(.caption)
+            .foregroundStyle(isAttachmentDropTargeted ? Color.augmaAccent : Color.secondary)
+          Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .background(
+          RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(isAttachmentDropTargeted ? Color.augmaAccent.opacity(0.08) : Color.primary.opacity(0.02))
+        )
+        .overlay {
+          RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .strokeBorder(
+              isAttachmentDropTargeted ? Color.augmaAccent : Color.primary.opacity(0.14),
+              style: StrokeStyle(lineWidth: 1, dash: [4, 3])
+            )
+        }
+      }
+
+      if !imageItems.isEmpty || !uploads.isEmpty {
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
           ForEach(Array(imageItems.enumerated()), id: \.element.id) { index, item in
             TodoImageThumbnailCard(
               item: item,
               accountUID: store.currentAccountUID ?? "",
               backupToken: store.migrationBackupToken,
+              bytesLoader: thumbnailBytesLoader(for: item),
               onOpen: { onOpenLightbox(imageItems, index) },
               onQuickLook: { onQuickLook(item) },
-              onSave: { onSaveAttachment(item) }
+              onSave: { onSaveAttachment(item) },
+              onDelete: item.cloudAttachment.map { cloud in { onDeleteAttachment(cloud) } }
+            )
+          }
+
+          ForEach(uploads) { upload in
+            TodoUploadingAttachmentCard(
+              upload: upload,
+              previewData: store.uploadPreviewData(for: upload.id),
+              canRetry: store.canRetryAttachmentUpload(upload.id),
+              onRetry: {
+                Task { await store.retryAttachmentUpload(upload.id, taskID: task.id) }
+              },
+              onDismiss: {
+                store.dismissFailedAttachmentUpload(upload.id, taskID: task.id)
+              }
             )
           }
         }
@@ -912,6 +982,15 @@ struct TodoInspectorView: View {
             .buttonStyle(.borderless)
             .help("另存为…")
             .accessibilityLabel("另存附件")
+          if let cloud = item.cloudAttachment {
+            Button(role: .destructive) { onDeleteAttachment(cloud) } label: {
+              Image(systemName: "trash")
+                .foregroundStyle(Color.augmaCritical)
+            }
+            .buttonStyle(.borderless)
+            .help("删除附件")
+            .accessibilityLabel("删除附件")
+          }
         }
         .padding(6)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
@@ -924,6 +1003,40 @@ struct TodoInspectorView: View {
     }
     .padding(12)
     .background(inspectorCardBackground())
+    .overlay {
+      if isAttachmentDropTargeted {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+          .stroke(Color.augmaAccent, lineWidth: 1.5)
+      }
+    }
+    .onDrop(of: [UTType.fileURL, UTType.image], isTargeted: $isAttachmentDropTargeted) { providers in
+      handleDroppedProviders(providers, targetTaskID: task.id, targetSessionRevision: store.sessionRevision)
+    }
+  }
+
+  private func thumbnailBytesLoader(for item: TodoAttachmentItem) -> (@MainActor () async throws -> Data)? {
+    guard item.isCloud else { return nil }
+    return { try await store.loadAttachmentBytes(for: item, forPreview: true) }
+  }
+
+  private func handleDroppedProviders(
+    _ providers: [NSItemProvider],
+    targetTaskID: UUID,
+    targetSessionRevision: UUID
+  ) -> Bool {
+    let remaining = max(0, store.remainingAttachmentCapacity(for: targetTaskID))
+    let selection = TodoImagePreparer.selectDropProvidersForLoading(providers, remainingCapacity: remaining)
+    if selection.providersToLoad.isEmpty {
+      guard selection.preExceededLimit else {
+        return false
+      }
+      onDropStartedLoads(targetTaskID, targetSessionRevision, [], true)
+      return true
+    }
+    // Start NSItemProvider loads synchronously inside SwiftUI's onDrop callback before providers expire.
+    let startedLoads = selection.providersToLoad.map { TodoImagePreparer.startItemProviderLoad($0) }
+    onDropStartedLoads(targetTaskID, targetSessionRevision, startedLoads, selection.preExceededLimit)
+    return true
   }
 
   private func notesCard(for task: YunleTodoRecord) -> some View {
@@ -1158,21 +1271,76 @@ struct TodoInspectorView: View {
   }
 }
 
+struct TodoThumbnailLoadState {
+  private(set) var activeRequest: (id: UUID, key: String)?
+  private(set) var loadedKey: String?
+  private(set) var image: NSImage?
+
+  mutating func beginRequest(for key: String) -> UUID {
+    if loadedKey != key {
+      loadedKey = nil
+      image = nil
+    }
+    let token = UUID()
+    activeRequest = (id: token, key: key)
+    return token
+  }
+
+  @discardableResult
+  mutating func completeRequest(token: UUID, key: String, image loaded: NSImage?, isCancelled: Bool) -> Bool {
+    guard !isCancelled,
+          let activeRequest,
+          activeRequest.id == token,
+          activeRequest.key == key else {
+      return false
+    }
+    if let loaded {
+      loadedKey = key
+      image = loaded
+      return true
+    }
+    if loadedKey != key {
+      image = nil
+    }
+    return false
+  }
+}
+
 private struct TodoImageThumbnailCard: View {
   let item: TodoAttachmentItem
   let accountUID: String
   let backupToken: String
+  var bytesLoader: (@MainActor () async throws -> Data)? = nil
   let onOpen: () -> Void
   let onQuickLook: () -> Void
   let onSave: () -> Void
+  var onDelete: (() -> Void)? = nil
 
-  @State private var thumbnail: NSImage?
+  @ObservedObject private var previewer = TodoAttachmentPreviewer.shared
+  @State private var loadState = TodoThumbnailLoadState()
   @State private var hovered = false
+  @State private var reloadNonce = 0
+
+  private var effectiveBackupToken: String {
+    if case .migration = item.source {
+      return backupToken
+    }
+    return ""
+  }
+
+  private var thumbnailIdentityKey: String {
+    "\(accountUID):\(effectiveBackupToken):\(item.id)"
+  }
+
+  private var displayedThumbnail: NSImage? {
+    guard loadState.loadedKey == thumbnailIdentityKey else { return nil }
+    return loadState.image
+  }
 
   var body: some View {
     Button(action: onOpen) {
       ZStack(alignment: .bottomLeading) {
-        if let thumbnail {
+        if let thumbnail = displayedThumbnail {
           Image(nsImage: thumbnail)
             .resizable()
             .aspectRatio(contentMode: .fill)
@@ -1205,6 +1373,20 @@ private struct TodoImageThumbnailCard: View {
       }
     }
     .buttonStyle(.plain)
+    .overlay(alignment: .topTrailing) {
+      if let onDelete, hovered {
+        Button(action: onDelete) {
+          Image(systemName: "xmark.circle.fill")
+            .font(.system(size: 16))
+            .symbolRenderingMode(.palette)
+            .foregroundStyle(.white, Color.black.opacity(0.65))
+        }
+        .buttonStyle(.plain)
+        .padding(5)
+        .help("删除附件")
+        .accessibilityLabel("删除附件")
+      }
+    }
     .onHover { hovered = $0 }
     .onKeyPress(.space) {
       onQuickLook()
@@ -1215,9 +1397,116 @@ private struct TodoImageThumbnailCard: View {
       Button("Quick Look", systemImage: "eye") { onQuickLook() }
       Divider()
       Button("另存为…", systemImage: "square.and.arrow.down") { onSave() }
+      if let onDelete {
+        Divider()
+        Button("删除附件", systemImage: "trash", role: .destructive, action: onDelete)
+      }
     }
-    .task(id: "\(accountUID):\(backupToken):\(item.id)") {
-      thumbnail = await TodoAttachmentPreviewer.shared.thumbnail(for: item, accountUID: accountUID, backupToken: backupToken)
+    .onChange(of: previewer.deleteEndGenerations) { oldGens, newGens in
+      let loadedID = (loadState.loadedKey == thumbnailIdentityKey && loadState.image != nil) ? item.id : nil
+      if case .cloud = item.source,
+         TodoImageLightboxView.shouldReloadAfterDeleteGenerationChanged(
+           currentID: item.id,
+           loadedAttachmentID: loadedID,
+           oldGenerations: oldGens,
+           newGenerations: newGens,
+           revokedIDs: previewer.revokedAttachmentIDs
+         ) {
+        reloadNonce += 1
+      }
+    }
+    .task(id: "\(thumbnailIdentityKey):\(reloadNonce)") {
+      let key = thumbnailIdentityKey
+      let token = loadState.beginRequest(for: key)
+      let loaded = await TodoAttachmentPreviewer.shared.thumbnail(
+        for: item,
+        accountUID: accountUID,
+        backupToken: effectiveBackupToken,
+        bytesLoader: bytesLoader
+      )
+      loadState.completeRequest(token: token, key: key, image: loaded, isCancelled: Task.isCancelled)
+    }
+  }
+}
+
+private struct TodoUploadingAttachmentCard: View {
+  let upload: TodoAttachmentUpload
+  let previewData: Data?
+  let canRetry: Bool
+  let onRetry: () -> Void
+  let onDismiss: () -> Void
+
+  @State private var thumbnail: NSImage?
+
+  var body: some View {
+    ZStack {
+      if let thumbnail {
+        Image(nsImage: thumbnail)
+          .resizable()
+          .aspectRatio(contentMode: .fill)
+          .frame(height: 92)
+          .frame(maxWidth: .infinity)
+          .clipped()
+      } else {
+        RoundedRectangle(cornerRadius: 8)
+          .fill(.quaternary.opacity(0.45))
+          .frame(height: 92)
+      }
+
+      Color.black.opacity(0.45)
+
+      switch upload.state {
+      case .uploading:
+        VStack(spacing: 4) {
+          ProgressView()
+            .controlSize(.small)
+            .tint(.white)
+          Text("上传中…")
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(.white)
+        }
+      case .failed(let message):
+        VStack(spacing: 5) {
+          Image(systemName: "exclamationmark.triangle.fill")
+            .font(.caption)
+            .foregroundStyle(Color.augmaCritical)
+          Text(message)
+            .font(.caption2)
+            .foregroundStyle(.white)
+            .lineLimit(2)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 6)
+          HStack(spacing: 8) {
+            if canRetry {
+              Button("重试", action: onRetry)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+            }
+            Button("移除", action: onDismiss)
+              .buttonStyle(.bordered)
+              .controlSize(.mini)
+          }
+        }
+        .padding(4)
+      }
+    }
+    .frame(height: 92)
+    .clipShape(RoundedRectangle(cornerRadius: 8))
+    .overlay {
+      RoundedRectangle(cornerRadius: 8)
+        .stroke(
+          {
+            if case .failed = upload.state { return Color.augmaCritical.opacity(0.75) }
+            return Color.primary.opacity(0.15)
+          }(),
+          lineWidth: 1
+        )
+    }
+    .task(id: upload.id) {
+      guard let previewData else { return }
+      thumbnail = await Task.detached(priority: .utility) {
+        TodoAttachmentPreviewer.decodeImage(from: previewData, maxPixelSize: 360)
+      }.value
     }
   }
 }

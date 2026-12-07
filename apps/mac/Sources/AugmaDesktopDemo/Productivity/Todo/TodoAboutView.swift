@@ -24,6 +24,11 @@ struct TodoAboutView: View {
     }
     .padding(18)
     .frame(width: 360)
+    .task {
+      if store.connected {
+        await store.refreshProfileIfNeeded()
+      }
+    }
   }
 
   private var header: some View {
@@ -85,11 +90,22 @@ struct TodoAboutView: View {
       }
 
       infoRow(title: "当前账号") {
-        Text(store.accountLabel ?? String(appLocalized: "未登录"))
-          .font(.caption)
-          .foregroundStyle(store.connected ? .primary : .secondary)
-          .lineLimit(1)
-          .truncationMode(.middle)
+        if store.connected {
+          HStack(spacing: 6) {
+            TodoAccountAvatarView(url: store.accountAvatarURL, size: 16)
+            Text(store.accountLabel ?? String(appLocalized: "未登录"))
+              .font(.caption)
+              .foregroundStyle(.primary)
+              .lineLimit(1)
+              .truncationMode(.middle)
+          }
+        } else {
+          Text("未登录")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+        }
       }
 
       if store.connected {

@@ -151,6 +151,22 @@ final class TodoEngineTests: XCTestCase {
     XCTAssertEqual(nextNYComps.hour, 9)
     XCTAssertEqual(nextNYComps.minute, 0)
 
+    let taskWithAttachments = YunleTodoRecord(
+      id: UUID(),
+      kind: .task,
+      version: 1,
+      value: [
+        "title": .string("Recurring with attachment"),
+        "dueDateTime": .object(["dateTime": .string("2026-03-07T00:00:00"), "timeZone": .string("America/New_York")]),
+        "recurrence": rule.jsonValue,
+        "attachments": .array([.object(["id": .string("att-parent"), "name": .string("a.png")])]),
+      ],
+      deletedAt: nil
+    )
+    let strippedNext = TodoRecurrenceEngine.nextOccurrence(for: taskWithAttachments, userCalendar: utcCal)
+    XCTAssertEqual(strippedNext?.taskValue["title"]?.text, "Recurring with attachment")
+    XCTAssertNil(strippedNext?.taskValue["attachments"])
+
     // Also test UTC recurrence + explicit America/New_York reminder -> must still stay 09:00 EDT!
     let utcRule = TodoRecurrenceRule(
       pattern: TodoRecurrencePattern(type: .daily, interval: 1),
@@ -364,6 +380,11 @@ final class TodoEngineTests: XCTestCase {
       XCTAssertEqual(String(appLocalized: "关于云乐坊待办…"), "About YunLeFun Todo…")
       XCTAssertEqual(String(appLocalized: "服务接口"), "API Endpoint")
       XCTAssertEqual(String(appLocalized: "切换智能视图"), "Switch Smart Views")
+      XCTAssertEqual(String(appLocalized: "粘贴图片"), "Paste Image")
+      XCTAssertEqual(String(appLocalized: "添加图片"), "Add Image")
+      XCTAssertEqual(String(appLocalized: "确认删除附件？"), "Delete Attachment?")
+      XCTAssertEqual(String(appLocalized: "附件操作失败"), "Attachment Action Failed")
+      XCTAssertEqual(String(appLocalized: "图片文件超过 32 MB 读取上限，无法处理。"), "Image exceeds the 32 MB read limit.")
     }
     NativeLocalization.$context.withValue(.init(language: "ja-JP", resources: localizationResources)) {
       XCTAssertEqual(TodoSortField.importance.title, "重要度")
@@ -381,6 +402,11 @@ final class TodoEngineTests: XCTestCase {
       XCTAssertEqual(String(appLocalized: "关于云乐坊待办…"), "YunLeFun Todo について…")
       XCTAssertEqual(String(appLocalized: "服务接口"), "API エンドポイント")
       XCTAssertEqual(String(appLocalized: "切换智能视图"), "スマートビューを切り替え")
+      XCTAssertEqual(String(appLocalized: "粘贴图片"), "画像を貼り付け")
+      XCTAssertEqual(String(appLocalized: "添加图片"), "画像を追加")
+      XCTAssertEqual(String(appLocalized: "确认删除附件？"), "添付ファイルを削除しますか？")
+      XCTAssertEqual(String(appLocalized: "附件操作失败"), "添付ファイルの操作に失敗しました")
+      XCTAssertEqual(String(appLocalized: "图片文件超过 32 MB 读取上限，无法处理。"), "画像ファイルが 32 MB の読み込み上限を超えているため処理できません。")
     }
     NativeLocalization.$context.withValue(.init(language: "zh-CN", resources: localizationResources)) {
       XCTAssertEqual(TodoSortField.importance.title, "重要性")
@@ -395,6 +421,11 @@ final class TodoEngineTests: XCTestCase {
       XCTAssertEqual(String(appLocalized: "关于云乐坊待办…"), "关于云乐坊待办…")
       XCTAssertEqual(String(appLocalized: "服务接口"), "服务接口")
       XCTAssertEqual(String(appLocalized: "切换智能视图"), "切换智能视图")
+      XCTAssertEqual(String(appLocalized: "粘贴图片"), "粘贴图片")
+      XCTAssertEqual(String(appLocalized: "添加图片"), "添加图片")
+      XCTAssertEqual(String(appLocalized: "确认删除附件？"), "确认删除附件？")
+      XCTAssertEqual(String(appLocalized: "附件操作失败"), "附件操作失败")
+      XCTAssertEqual(String(appLocalized: "图片文件超过 32 MB 读取上限，无法处理。"), "图片文件超过 32 MB 读取上限，无法处理。")
     }
   }
 
@@ -1686,6 +1717,1090 @@ final class TodoEngineTests: XCTestCase {
 
   func testYunleTodoWebURLPointsToTodoYunleFun() {
     XCTAssertEqual(YunleTodoClient.web.absoluteString, "https://todo.yunle.fun")
+  }
+
+  func testCloudAttachmentDecodingSanitizationAndSearch() {
+    let validSHA = String(repeating: "a", count: 64)
+    let task = YunleTodoRecord(
+      id: UUID(),
+      kind: .task,
+      version: 2,
+      value: [
+        "title": .string("Review design"),
+        "attachments": .array([
+          .object([
+            "id": .string("att-1"),
+            "name": .string("../../screenshots/mock.png"),
+            "contentType": .string("image/png"),
+            "size": .number(1024),
+            "sha256": .string(validSHA.uppercased()),
+            "width": .number(800),
+            "height": .number(600),
+          ]),
+          .object([
+            "id": .string("att-2"),
+            "name": .string(".."),
+            "contentType": .string("image/jpeg"),
+            "size": .number(512),
+            "sha256": .string(validSHA),
+          ]),
+          .object([
+            "id": .string("att-bad-sha"),
+            "name": .string("bad.png"),
+            "contentType": .string("image/png"),
+            "size": .number(512),
+            "sha256": .string("not-hex"),
+          ]),
+          .object([
+            "id": .string("att-zero-size"),
+            "name": .string("zero.png"),
+            "contentType": .string("image/png"),
+            "size": .number(0),
+            "sha256": .string(validSHA),
+          ]),
+          .object([
+            "id": .string("att%20bad"),
+            "name": .string("badid.png"),
+            "contentType": .string("image/png"),
+            "size": .number(100),
+            "sha256": .string(validSHA),
+          ]),
+          .object(["name": .string("missing-id.png")]),
+        ]),
+      ],
+      deletedAt: nil
+    )
+
+    let parsed = task.cloudAttachments
+    XCTAssertEqual(parsed.count, 2)
+    XCTAssertEqual(parsed[0].id, "att-1")
+    XCTAssertEqual(parsed[0].filename, "mock.png")
+    XCTAssertEqual(parsed[0].normalizedSHA256, validSHA)
+    XCTAssertEqual(parsed[0].width, 800)
+    XCTAssertEqual(parsed[0].height, 600)
+    XCTAssertTrue(parsed[0].isImage)
+    XCTAssertEqual(parsed[0].validatedExtension, "png")
+
+    XCTAssertEqual(parsed[1].filename, String(appLocalized: "图片附件"))
+    XCTAssertEqual(parsed[1].utType, .jpeg)
+    XCTAssertEqual(parsed[1].validatedExtension, "jpeg")
+
+    let match = TodoSearchEngine.match(
+      record: task,
+      query: "mock.png",
+      listTitle: "Inbox",
+      attachmentNames: parsed.map(\.filename)
+    )
+    XCTAssertTrue(match.matched)
+  }
+
+  func testImagePreparerHandlesPNGPassthroughTIFFConversionEXIFAndLimits() throws {
+    let pngData = makeTestPNG(width: 120, height: 80)
+    let preparedPNG = try TodoImagePreparer.prepare(data: pngData, suggestedFilename: "../clip/shot.png")
+    XCTAssertEqual(preparedPNG.data, pngData)
+    XCTAssertEqual(preparedPNG.contentType, "image/png")
+    XCTAssertEqual(preparedPNG.filename, "shot.png")
+    XCTAssertEqual(preparedPNG.width, 120)
+    XCTAssertEqual(preparedPNG.height, 80)
+    XCTAssertEqual(preparedPNG.sha256, sha256Hex(pngData))
+    XCTAssertTrue(TodoImagePreparer.isSupportedDownloadedImage(pngData, expectedContentType: "image/png"))
+    XCTAssertFalse(TodoImagePreparer.isSupportedDownloadedImage(pngData, expectedContentType: "image/jpeg"))
+    XCTAssertFalse(TodoImagePreparer.isSupportedDownloadedImage(Data("not-an-image".utf8), expectedContentType: "image/png"))
+    let truncatedPNG = Data(pngData.prefix(max(1, pngData.count - 20)))
+    let truncatedSource = CGImageSourceCreateWithData(truncatedPNG as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
+    let truncatedProps = truncatedSource.flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }
+    XCTAssertEqual(truncatedProps?[kCGImagePropertyPixelWidth] as? Int, 120)
+    XCTAssertEqual(truncatedProps?[kCGImagePropertyPixelHeight] as? Int, 80)
+    XCTAssertFalse(TodoImagePreparer.isSupportedDownloadedImage(truncatedPNG, expectedContentType: "image/png"))
+
+    let tiffData = makeTestTIFF(width: 90, height: 50)
+    let preparedFromTIFF = try TodoImagePreparer.prepare(data: tiffData)
+    XCTAssertEqual(preparedFromTIFF.contentType, "image/png")
+    XCTAssertTrue(preparedFromTIFF.filename.hasPrefix("pasted-"))
+    XCTAssertTrue(preparedFromTIFF.filename.hasSuffix(".png"))
+    XCTAssertEqual(preparedFromTIFF.width, 90)
+    XCTAssertEqual(preparedFromTIFF.height, 50)
+    XCTAssertLessThanOrEqual(preparedFromTIFF.size, TodoCloudAttachment.maxUploadBytes)
+
+    // EXIF orientation 6 swaps pixel width & height.
+    let orientedJPEG = try makeOrientedJPEG(width: 100, height: 60, orientation: 6)
+    let preparedOriented = try TodoImagePreparer.prepare(data: orientedJPEG)
+    XCTAssertEqual(preparedOriented.contentType, "image/jpeg")
+    XCTAssertEqual(preparedOriented.width, 60)
+    XCTAssertEqual(preparedOriented.height, 100)
+
+    XCTAssertThrowsError(try TodoImagePreparer.prepare(data: Data("not-an-image".utf8))) { error in
+      XCTAssertEqual(error as? TodoImagePreparationError, .invalidImage)
+    }
+
+    let oversized = Data(repeating: 0, count: YunleMigrationFile.maxPreviewBytes + 1)
+    XCTAssertThrowsError(try TodoImagePreparer.prepare(data: oversized)) { error in
+      XCTAssertEqual(error as? TodoImagePreparationError, .inputTooLarge)
+    }
+  }
+
+  @MainActor
+  func testClipboardExtractionAndPasteMonitorInterceptionRules() throws {
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+
+    let pngData = makeTestPNG(width: 32, height: 32)
+    pasteboard.clearContents()
+    let imageItem = NSPasteboardItem()
+    imageItem.setData(pngData, forType: .png)
+    XCTAssertTrue(pasteboard.writeObjects([imageItem]))
+
+    XCTAssertEqual(TodoImagePreparer.extractClipboardRawInputs(from: pasteboard, requireImageOnly: true).count, 1)
+
+    // Mixed image + plain text, whitespace-only text, RTF, or HTML: skip when cursor is inside a text field.
+    for (pbType, value) in [
+      (NSPasteboard.PasteboardType.string, Data("caption text".utf8)),
+      (NSPasteboard.PasteboardType.string, Data("   \n".utf8)),
+      (NSPasteboard.PasteboardType.rtf, Data("{\\rtf1 hello}".utf8)),
+      (NSPasteboard.PasteboardType.html, Data("<p>hello</p>".utf8)),
+    ] {
+      pasteboard.clearContents()
+      let mixedItem = NSPasteboardItem()
+      mixedItem.setData(pngData, forType: .png)
+      mixedItem.setData(value, forType: pbType)
+      XCTAssertTrue(pasteboard.writeObjects([mixedItem]))
+
+      XCTAssertTrue(TodoImagePreparer.extractClipboardRawInputs(from: pasteboard, requireImageOnly: true).isEmpty)
+      XCTAssertEqual(TodoImagePreparer.extractClipboardRawInputs(from: pasteboard, requireImageOnly: false).count, 1)
+    }
+
+    // File URL pointing to an image file on disk.
+    let tempFile = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).png")
+    try pngData.write(to: tempFile)
+    defer { try? FileManager.default.removeItem(at: tempFile) }
+    pasteboard.clearContents()
+    XCTAssertTrue(pasteboard.writeObjects([tempFile as NSURL]))
+    XCTAssertEqual(TodoImagePreparer.extractClipboardRawInputs(from: pasteboard, requireImageOnly: true).count, 1)
+
+    // Real AppKit window + Coordinator routing: search field editor, text view, repeat suppression, & pure image paste.
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 320, height: 120),
+      styleMask: [.titled],
+      backing: .buffered,
+      defer: false
+    )
+    let anchorView = TodoImagePasteMonitor.MonitorAnchorView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
+    let searchField = NSSearchField(frame: NSRect(x: 10, y: 10, width: 160, height: 24))
+    let textView = NSTextView(frame: NSRect(x: 10, y: 44, width: 160, height: 40))
+    window.contentView?.addSubview(anchorView)
+    anchorView.addSubview(searchField)
+    anchorView.addSubview(textView)
+
+    var pasteEvents: [[TodoClipboardRawInput]] = []
+    var pasteExceededFlags: [Bool] = []
+    var pasteTooLargeErrors: [TodoImagePreparationError?] = []
+    var maxPasteCount: Int? = TodoCloudAttachment.maxAttachmentsPerTask
+    let coordinator = TodoImagePasteMonitor.Coordinator(
+      isEnabled: true,
+      maxInputCount: { maxPasteCount }
+    ) { inputs, exceeded, tooLargeError in
+      pasteEvents.append(inputs)
+      pasteExceededFlags.append(exceeded)
+      pasteTooLargeErrors.append(tooLargeError)
+    }
+    coordinator.hostView = anchorView
+    coordinator.hostWindow = window
+
+    pasteboard.clearContents()
+    let pasteItem = NSPasteboardItem()
+    pasteItem.setData(pngData, forType: .png)
+    XCTAssertTrue(pasteboard.writeObjects([pasteItem]))
+
+    let cmdVEvent = try XCTUnwrap(NSEvent.keyEvent(
+      with: .keyDown,
+      location: .zero,
+      modifierFlags: .command,
+      timestamp: 0,
+      windowNumber: window.windowNumber,
+      context: nil,
+      characters: "v",
+      charactersIgnoringModifiers: "v",
+      isARepeat: false,
+      keyCode: 9
+    ))
+    let repeatCmdVEvent = try XCTUnwrap(NSEvent.keyEvent(
+      with: .keyDown,
+      location: .zero,
+      modifierFlags: .command,
+      timestamp: 0,
+      windowNumber: window.windowNumber,
+      context: nil,
+      characters: "v",
+      charactersIgnoringModifiers: "v",
+      isARepeat: true,
+      keyCode: 9
+    ))
+
+    // 1. Search field editor focused -> never intercepts ⌘V even with pure image on clipboard.
+    XCTAssertTrue(window.makeFirstResponder(searchField))
+    let searchEditor = try XCTUnwrap(window.firstResponder)
+    XCTAssertEqual(TodoImagePasteMonitor.classifyResponder(searchField).isSearchField, true)
+    XCTAssertEqual(TodoImagePasteMonitor.classifyResponder(searchEditor).isSearchField, true)
+    XCTAssertNotNil(coordinator.processKeyDown(cmdVEvent, requireKeyWindow: false, pasteboard: pasteboard))
+    XCTAssertTrue(pasteEvents.isEmpty)
+
+    // 1b. Embedded search TextField ("todo-embedded-search") focused -> never intercepts ⌘V even with pure image.
+    let embeddedSearchField = NSTextField(frame: NSRect(x: 180, y: 10, width: 120, height: 24))
+    embeddedSearchField.setAccessibilityIdentifier("todo-embedded-search")
+    anchorView.addSubview(embeddedSearchField)
+    XCTAssertTrue(window.makeFirstResponder(embeddedSearchField))
+    let embeddedSearchEditor = try XCTUnwrap(window.firstResponder)
+    XCTAssertEqual(TodoImagePasteMonitor.classifyResponder(embeddedSearchField).isSearchField, true)
+    XCTAssertEqual(TodoImagePasteMonitor.classifyResponder(embeddedSearchEditor).isSearchField, true)
+    XCTAssertNotNil(coordinator.processKeyDown(cmdVEvent, requireKeyWindow: false, pasteboard: pasteboard))
+    XCTAssertTrue(pasteEvents.isEmpty)
+
+    // 2. Text view focused with pure image -> intercepts; with repeat -> ignores; with mixed text -> lets text view paste.
+    XCTAssertTrue(window.makeFirstResponder(textView))
+    XCTAssertEqual(TodoImagePasteMonitor.classifyResponder(textView).isSearchField, false)
+    XCTAssertEqual(TodoImagePasteMonitor.classifyResponder(textView).isTextInput, true)
+    XCTAssertNotNil(coordinator.processKeyDown(repeatCmdVEvent, requireKeyWindow: false, pasteboard: pasteboard))
+    XCTAssertNil(coordinator.processKeyDown(cmdVEvent, requireKeyWindow: false, pasteboard: pasteboard))
+    XCTAssertEqual(pasteEvents.count, 1)
+
+    pasteboard.clearContents()
+    let mixedPaste = NSPasteboardItem()
+    mixedPaste.setData(pngData, forType: .png)
+    mixedPaste.setString("text", forType: .string)
+    XCTAssertTrue(pasteboard.writeObjects([mixedPaste]))
+    XCTAssertNotNil(coordinator.processKeyDown(cmdVEvent, requireKeyWindow: false, pasteboard: pasteboard))
+    XCTAssertEqual(pasteEvents.count, 1)
+
+    // 3. Non-text responder (window) with image+text -> intercepts; disabled -> ignores.
+    XCTAssertTrue(window.makeFirstResponder(window))
+    XCTAssertNil(coordinator.processKeyDown(cmdVEvent, requireKeyWindow: false, pasteboard: pasteboard))
+    XCTAssertEqual(pasteEvents.count, 2)
+    coordinator.isEnabled = false
+    XCTAssertNotNil(coordinator.processKeyDown(cmdVEvent, requireKeyWindow: false, pasteboard: pasteboard))
+    XCTAssertEqual(pasteEvents.count, 2)
+
+    // 4. maxInputCount == 0 with image on clipboard consumes shortcut and reports exceededLimit without reading bytes.
+    coordinator.isEnabled = true
+    maxPasteCount = 0
+    XCTAssertNil(coordinator.processKeyDown(cmdVEvent, requireKeyWindow: false, pasteboard: pasteboard))
+    XCTAssertEqual(pasteEvents.count, 3)
+    XCTAssertTrue(pasteEvents[2].isEmpty)
+    XCTAssertEqual(pasteExceededFlags, [false, false, true])
+    XCTAssertEqual(pasteTooLargeErrors, [nil, nil, nil])
+
+    // 5. maxInputCount == nil (e.g. task remotely tombstoned before SwiftUI refreshes isEnabled) returns event unconsumed.
+    maxPasteCount = nil
+    XCTAssertNotNil(coordinator.processKeyDown(cmdVEvent, requireKeyWindow: false, pasteboard: pasteboard))
+    XCTAssertEqual(pasteEvents.count, 3)
+
+    // Responder & key interception rules.
+    XCTAssertEqual(
+      TodoImagePasteMonitor.shouldInterceptKeyEvent(
+        isEnabled: true,
+        matchesWindow: true,
+        isKeyWindow: true,
+        hasAttachedSheet: false,
+        isVisible: true,
+        isRepeat: false,
+        modifierFlags: [.command, .capsLock],
+        charactersIgnoringModifiers: "V",
+        isSearchFieldResponder: false,
+        isTextInputResponder: false
+      ),
+      .pasteImages(requireImageOnly: false)
+    )
+    XCTAssertEqual(
+      TodoImagePasteMonitor.shouldInterceptKeyEvent(
+        isEnabled: true,
+        matchesWindow: true,
+        isKeyWindow: true,
+        hasAttachedSheet: false,
+        isVisible: true,
+        isRepeat: false,
+        modifierFlags: [.command],
+        charactersIgnoringModifiers: "v",
+        isSearchFieldResponder: false,
+        isTextInputResponder: true
+      ),
+      .pasteImages(requireImageOnly: true)
+    )
+    XCTAssertEqual(
+      TodoImagePasteMonitor.shouldInterceptKeyEvent(
+        isEnabled: true,
+        matchesWindow: true,
+        isKeyWindow: true,
+        hasAttachedSheet: false,
+        isVisible: true,
+        isRepeat: true,
+        modifierFlags: [.command],
+        charactersIgnoringModifiers: "v",
+        isSearchFieldResponder: false,
+        isTextInputResponder: false
+      ),
+      .ignore
+    )
+    XCTAssertEqual(
+      TodoImagePasteMonitor.shouldInterceptKeyEvent(
+        isEnabled: true,
+        matchesWindow: true,
+        isKeyWindow: true,
+        hasAttachedSheet: false,
+        isVisible: true,
+        isRepeat: false,
+        modifierFlags: [.command],
+        charactersIgnoringModifiers: "v",
+        isSearchFieldResponder: true,
+        isTextInputResponder: true
+      ),
+      .ignore
+    )
+    XCTAssertEqual(
+      TodoImagePasteMonitor.shouldInterceptKeyEvent(
+        isEnabled: true,
+        matchesWindow: true,
+        isKeyWindow: true,
+        hasAttachedSheet: true,
+        isVisible: true,
+        isRepeat: false,
+        modifierFlags: [.command],
+        charactersIgnoringModifiers: "v",
+        isSearchFieldResponder: false,
+        isTextInputResponder: false
+      ),
+      .ignore
+    )
+    XCTAssertEqual(
+      TodoImagePasteMonitor.shouldInterceptKeyEvent(
+        isEnabled: true,
+        matchesWindow: true,
+        isKeyWindow: true,
+        hasAttachedSheet: false,
+        isVisible: true,
+        isRepeat: false,
+        modifierFlags: [.command, .shift],
+        charactersIgnoringModifiers: "v",
+        isSearchFieldResponder: false,
+        isTextInputResponder: false
+      ),
+      .ignore
+    )
+  }
+
+  @MainActor
+  func testQuickLookRequestTokenCancellationAndBoundedBulkAdmission() async throws {
+    let pngData = makeTestPNG(width: 24, height: 24)
+    let taskID = UUID()
+    let sha = sha256Hex(pngData)
+    let cloud = try XCTUnwrap(TodoCloudAttachment(json: .object([
+      "id": .string("att-ql"),
+      "name": .string("ql.png"),
+      "contentType": .string("image/png"),
+      "size": .number(Decimal(pngData.count)),
+      "sha256": .string(sha),
+      "width": .number(24),
+      "height": .number(24),
+    ])))
+    XCTAssertEqual(cloud.width, 24)
+    XCTAssertEqual(cloud.height, 24)
+    XCTAssertNil(TodoCloudAttachment(json: .object([
+      "id": .string("att-frac-size"),
+      "name": .string("ql.png"),
+      "contentType": .string("image/png"),
+      "size": .number(Decimal(string: "12.5")!),
+      "sha256": .string(sha),
+    ])))
+    XCTAssertNil(TodoCloudAttachment(json: .object([
+      "id": .string("att-frac-w"),
+      "name": .string("ql.png"),
+      "contentType": .string("image/png"),
+      "size": .number(Decimal(pngData.count)),
+      "sha256": .string(sha),
+      "width": .number(Decimal(string: "10.5")!),
+    ])))
+    XCTAssertNil(TodoCloudAttachment(json: .object([
+      "id": .string("att-frac-h"),
+      "name": .string("ql.png"),
+      "contentType": .string("image/png"),
+      "size": .number(Decimal(pngData.count)),
+      "sha256": .string(sha),
+      "height": .number(Decimal(string: "20.25")!),
+    ])))
+    let item = TodoAttachmentItem(taskID: taskID, cloud: cloud)
+
+    let owner = UUID()
+    let previewer = TodoAttachmentPreviewer.shared
+    previewer.invalidateSession()
+    defer { previewer.invalidateSession() }
+
+    // Cancelled request token throws CancellationError before writing plaintext file.
+    let token = previewer.beginQuickLookRequest(for: owner)
+    previewer.cancelQuickLookRequests(for: owner)
+    XCTAssertThrowsError(try previewer.prepareQuickLookURL(for: item, bytes: pngData, ownerID: owner, requestToken: token)) { err in
+      XCTAssertTrue(err is CancellationError)
+    }
+
+    // Revoked attachment also throws CancellationError.
+    let validToken = previewer.beginQuickLookRequest(for: owner)
+    previewer.revokeAttachment(item.id, ownerID: owner)
+    XCTAssertThrowsError(try previewer.prepareQuickLookURL(for: item, bytes: pngData, ownerID: owner, requestToken: validToken)) { err in
+      XCTAssertTrue(err is CancellationError)
+    }
+
+    // Lightbox Copy/Export helper binds loaded image to its item ID, blocks pending deletes (ref-counted), and preserves deletes on migration reload.
+    previewer.invalidateSession()
+    let cloudB = try XCTUnwrap(TodoCloudAttachment(json: .object([
+      "id": .string("att-ql-b"),
+      "name": .string("b.png"),
+      "contentType": .string("image/png"),
+      "size": .number(Decimal(pngData.count)),
+      "sha256": .string(sha),
+    ])))
+    let itemB = TodoAttachmentItem(taskID: taskID, cloud: cloudB)
+    XCTAssertTrue(TodoImageLightboxView.canCopy(
+      item: item,
+      loadedAttachmentID: item.id,
+      revokedIDs: previewer.revokedAttachmentIDs,
+      deletingIDs: previewer.deletingAttachmentIDs,
+      canExport: true
+    ))
+    XCTAssertFalse(TodoImageLightboxView.canCopy(
+      item: itemB,
+      loadedAttachmentID: item.id,
+      revokedIDs: previewer.revokedAttachmentIDs,
+      deletingIDs: previewer.deletingAttachmentIDs,
+      canExport: true
+    ))
+    let genBeforeDelete = previewer.deleteEndGenerations[item.id] ?? 0
+    previewer.beginPendingDelete(item.id)
+    previewer.beginPendingDelete(item.id)
+    XCTAssertTrue(previewer.deletingAttachmentIDs.contains(item.id))
+    XCTAssertFalse(TodoImageLightboxView.canCopy(
+      item: item,
+      loadedAttachmentID: item.id,
+      revokedIDs: previewer.revokedAttachmentIDs,
+      deletingIDs: previewer.deletingAttachmentIDs,
+      canExport: true
+    ))
+    previewer.invalidateMigrationSession()
+    XCTAssertTrue(previewer.deletingAttachmentIDs.contains(item.id))
+    previewer.endPendingDelete(item.id)
+    XCTAssertTrue(previewer.deletingAttachmentIDs.contains(item.id))
+    XCTAssertEqual(previewer.deleteEndGenerations[item.id] ?? 0, genBeforeDelete)
+    previewer.endPendingDelete(item.id)
+    XCTAssertFalse(previewer.deletingAttachmentIDs.contains(item.id))
+    let genAfterDelete = previewer.deleteEndGenerations[item.id] ?? 0
+    XCTAssertEqual(genAfterDelete, genBeforeDelete + 1)
+
+    // Same-frame begin+end advance generation monotonically so coalesced deletes still trigger lightbox reload.
+    previewer.beginPendingDelete(item.id)
+    previewer.endPendingDelete(item.id)
+    let genAfterFastDelete = previewer.deleteEndGenerations[item.id] ?? 0
+    XCTAssertEqual(genAfterFastDelete, genAfterDelete + 1)
+    XCTAssertTrue(TodoImageLightboxView.shouldReloadAfterDeleteGenerationChanged(
+      currentID: item.id,
+      loadedAttachmentID: nil,
+      oldGenerations: [item.id: genAfterDelete],
+      newGenerations: [item.id: genAfterFastDelete],
+      revokedIDs: []
+    ))
+    XCTAssertFalse(TodoImageLightboxView.shouldReloadAfterDeleteGenerationChanged(
+      currentID: item.id,
+      loadedAttachmentID: item.id,
+      oldGenerations: [item.id: genAfterDelete],
+      newGenerations: [item.id: genAfterFastDelete],
+      revokedIDs: []
+    ))
+    XCTAssertFalse(TodoImageLightboxView.canCopy(
+      item: item,
+      loadedAttachmentID: item.id,
+      revokedIDs: previewer.revokedAttachmentIDs,
+      deletingIDs: previewer.deletingAttachmentIDs,
+      canExport: false
+    ))
+
+    // Migration invalidation must preserve pending cloud deletes, deleteEndGenerations, AND in-flight cloud image decodes.
+    previewer.beginPendingDelete(item.id)
+    var resumeLoader: CheckedContinuation<Data, Never>?
+    var loaderStarted: CheckedContinuation<Void, Never>?
+    let cloudDecodeTask = Task { @MainActor in
+      try await previewer.loadFullImage(for: item) {
+        await withCheckedContinuation { cont in
+          resumeLoader = cont
+          loaderStarted?.resume()
+          loaderStarted = nil
+        }
+      }
+    }
+    if resumeLoader == nil {
+      await withCheckedContinuation { loaderStarted = $0 }
+    }
+    previewer.invalidateMigrationSession()
+    XCTAssertTrue(previewer.deletingAttachmentIDs.contains(item.id))
+    XCTAssertEqual(previewer.deleteEndGenerations[item.id] ?? 0, genAfterFastDelete)
+    resumeLoader?.resume(returning: pngData)
+    let decodedCloud = try await cloudDecodeTask.value
+    XCTAssertEqual(Int(decodedCloud.size.width), 24)
+    previewer.endPendingDelete(item.id)
+
+    // Migration invalidation must invalidate pending migration Quick Look requests while keeping cloud Quick Look requests valid.
+    let migrationFile = YunleMigrationFile(
+      id: "mig-ql",
+      name: "ql.png",
+      contentBytes: pngData.base64EncodedString(),
+      sha256: sha,
+      size: pngData.count
+    )
+    let migrationItem = TodoAttachmentItem(taskID: taskID, file: migrationFile)
+    let qlTokenAfterRelink = previewer.beginQuickLookRequest(for: owner)
+    previewer.invalidateMigrationSession()
+    XCTAssertThrowsError(try previewer.prepareQuickLookURL(for: migrationItem, bytes: pngData, ownerID: owner, requestToken: qlTokenAfterRelink)) { err in
+      XCTAssertTrue(err is CancellationError)
+    }
+    let cloudQLURL = try previewer.prepareQuickLookURL(for: item, bytes: pngData, ownerID: owner, requestToken: qlTokenAfterRelink)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: cloudQLURL.path))
+
+    // Displaying A while B is pending: revoking A closes A without dropping B; revoking C preserves A.
+    var qlState = TodoQuickLookPresentationState()
+    let urlA = URL(fileURLWithPath: "/tmp/ql-a.png")
+    let urlB = URL(fileURLWithPath: "/tmp/ql-b.png")
+    let tokenA = UUID()
+    let tokenB = UUID()
+    qlState.beginRequest(attachmentID: "att-a", token: tokenA)
+    XCTAssertTrue(qlState.completeRequest(token: tokenA, attachmentID: "att-a", taskID: taskID, url: urlA))
+    qlState.beginRequest(attachmentID: "att-b", token: tokenB)
+
+    let effectsRevokeA = qlState.applyRevocations(["att-a"])
+    XCTAssertTrue(effectsRevokeA.clearDisplayed)
+    XCTAssertFalse(effectsRevokeA.cancelPending)
+    XCTAssertNil(qlState.quickLookURL)
+    XCTAssertNil(qlState.displayedAttachmentID)
+    XCTAssertEqual(qlState.pendingAttachmentID, "att-b")
+    XCTAssertEqual(qlState.pendingRequestToken, tokenB)
+
+    XCTAssertTrue(qlState.completeRequest(token: tokenB, attachmentID: "att-b", taskID: taskID, url: urlB))
+    let tokenC = UUID()
+    qlState.beginRequest(attachmentID: "att-c", token: tokenC)
+    let effectsRevokeC = qlState.applyRevocations(["att-c"])
+    XCTAssertTrue(effectsRevokeC.cancelPending)
+
+    // Thumbnail load state keeps replacement image intact if an older cancelled request unwinds late with nil,
+    // and clears stale image when switching to a different attachment key.
+    var thumbState = TodoThumbnailLoadState()
+    let nsImg = NSImage(size: NSSize(width: 12, height: 12))
+    let thumbToken1 = thumbState.beginRequest(for: "u:k:att-1")
+    let thumbToken2 = thumbState.beginRequest(for: "u:k:att-1")
+    XCTAssertTrue(thumbState.completeRequest(token: thumbToken2, key: "u:k:att-1", image: nsImg, isCancelled: false))
+    XCTAssertFalse(thumbState.completeRequest(token: thumbToken1, key: "u:k:att-1", image: nil, isCancelled: true))
+    XCTAssertFalse(thumbState.completeRequest(token: thumbToken1, key: "u:k:att-1", image: nil, isCancelled: false))
+    XCTAssertTrue(thumbState.image === nsImg)
+    let thumbToken3 = thumbState.beginRequest(for: "u:k:att-2")
+    XCTAssertNil(thumbState.image)
+    XCTAssertFalse(thumbState.completeRequest(token: thumbToken3, key: "u:k:att-2", image: nsImg, isCancelled: true))
+    XCTAssertNil(thumbState.image)
+    XCTAssertNil(thumbState.loadedKey)
+    XCTAssertFalse(thumbState.completeRequest(token: thumbToken3, key: "u:k:other", image: nsImg, isCancelled: false))
+    XCTAssertNil(thumbState.image)
+    XCTAssertNil(thumbState.loadedKey)
+    XCTAssertFalse(thumbState.completeRequest(token: thumbToken3, key: "u:k:att-2", image: nil, isCancelled: false))
+    XCTAssertNil(thumbState.image)
+    XCTAssertFalse(effectsRevokeC.clearDisplayed)
+    XCTAssertEqual(qlState.displayedAttachmentID, "att-b")
+    XCTAssertEqual(qlState.quickLookURL, urlB)
+
+    // Quick Look & Save As error surfacing guards suppress late alerts on deleted tasks,
+    // revoked attachments, non-exportable attachments (pending DELETE), and superseded Quick Look requests.
+    XCTAssertTrue(YunleTodoView.shouldSurfaceQuickLookError(
+      sessionMatches: true,
+      isTaskLive: true,
+      isActiveRequest: true,
+      isRevoked: false,
+      canExport: true
+    ))
+    XCTAssertFalse(YunleTodoView.shouldSurfaceQuickLookError(
+      sessionMatches: true,
+      isTaskLive: false,
+      isActiveRequest: true,
+      isRevoked: false,
+      canExport: true
+    ))
+    XCTAssertFalse(YunleTodoView.shouldSurfaceQuickLookError(
+      sessionMatches: true,
+      isTaskLive: true,
+      isActiveRequest: false,
+      isRevoked: false,
+      canExport: true
+    ))
+    XCTAssertFalse(YunleTodoView.shouldSurfaceQuickLookError(
+      sessionMatches: true,
+      isTaskLive: true,
+      isActiveRequest: true,
+      isRevoked: true,
+      canExport: true
+    ))
+    XCTAssertFalse(YunleTodoView.shouldSurfaceQuickLookError(
+      sessionMatches: true,
+      isTaskLive: true,
+      isActiveRequest: true,
+      isRevoked: false,
+      canExport: false
+    ))
+    XCTAssertTrue(YunleTodoView.shouldSurfaceSaveAttachmentError(
+      sessionMatches: true,
+      isTaskLive: true,
+      isRevoked: false,
+      canExport: true
+    ))
+    XCTAssertFalse(YunleTodoView.shouldSurfaceSaveAttachmentError(
+      sessionMatches: true,
+      isTaskLive: false,
+      isRevoked: false,
+      canExport: true
+    ))
+    XCTAssertFalse(YunleTodoView.shouldSurfaceSaveAttachmentError(
+      sessionMatches: true,
+      isTaskLive: true,
+      isRevoked: false,
+      canExport: false
+    ))
+
+    // TodoPendingIntakeBatch clears slot references on take/takeRemaining so byte release tracks discard.
+    let batchTracker = TodoPendingIntakeBatch([pngData, Data([1, 2]), Data([3, 4])])
+    XCTAssertEqual(batchTracker.take(at: 0), pngData)
+    XCTAssertNil(batchTracker.take(at: 0))
+    XCTAssertEqual(batchTracker.takeRemaining(from: 1).count, 2)
+    XCTAssertTrue(batchTracker.takeRemaining(from: 0).isEmpty)
+
+    // Bounded bulk admission slices excess inputs before file loading.
+    let bulkInputs: [TodoClipboardRawInput] = (0..<10).map { _ in .data(pngData, .png) }
+    let admitted = YunleTodoView.admitClipboardInputs(bulkInputs, remainingCapacity: 3)
+    XCTAssertEqual(admitted.admitted.count, 3)
+    XCTAssertTrue(admitted.exceededLimit)
+
+    let fullAdmitted = YunleTodoView.admitClipboardInputs(bulkInputs, remainingCapacity: 0)
+    XCTAssertTrue(fullAdmitted.admitted.isEmpty)
+    XCTAssertTrue(fullAdmitted.exceededLimit)
+
+    // Bounded FileHandle read rejects >32 MiB and non-regular directory URLs.
+    let tempDir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    XCTAssertThrowsError(try TodoImagePreparer.prepare(fileURL: tempDir)) { err in
+      XCTAssertEqual(err as? TodoImagePreparationError, .unsupportedFormat)
+    }
+
+    let hugeFile = tempDir.appending(path: "huge.png")
+    FileManager.default.createFile(atPath: hugeFile.path, contents: nil)
+    let handle = try FileHandle(forWritingTo: hugeFile)
+    try handle.truncate(atOffset: UInt64(YunleMigrationFile.maxPreviewBytes + 1))
+    try handle.close()
+    XCTAssertThrowsError(try TodoImagePreparer.prepare(fileURL: hugeFile)) { err in
+      XCTAssertEqual(err as? TodoImagePreparationError, .inputTooLarge)
+    }
+  }
+
+  @MainActor
+  func testClipboardBatchAndItemProviderBoundedPreparation() async throws {
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+
+    let pngData = makeTestPNG(width: 24, height: 24)
+    let items: [NSPasteboardItem] = (0..<4).map { _ in
+      let item = NSPasteboardItem()
+      item.setData(pngData, forType: .png)
+      return item
+    }
+    pasteboard.clearContents()
+    XCTAssertTrue(pasteboard.writeObjects(items))
+
+    let capped = TodoImagePreparer.extractClipboardBatch(from: pasteboard, requireImageOnly: false, maxCount: 2)
+    XCTAssertEqual(capped.inputs.count, 2)
+    XCTAssertTrue(capped.exceededLimit)
+
+    let zeroCap = TodoImagePreparer.extractClipboardBatch(from: pasteboard, requireImageOnly: false, maxCount: 0)
+    XCTAssertTrue(zeroCap.inputs.isEmpty)
+    XCTAssertTrue(zeroCap.exceededLimit)
+
+    // prepareFromItemProvider: file URL item provider, in-memory image provider, and oversized file rejection.
+    let tempDir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let goodFile = tempDir.appending(path: "drop.png")
+    try pngData.write(to: goodFile)
+    let fileProvider = NSItemProvider(contentsOf: goodFile)!
+    let fileResult = await TodoImagePreparer.prepareFromItemProvider(fileProvider, usedFilenames: [])
+    let preparedFile = try XCTUnwrap(fileResult).get().0
+    XCTAssertEqual(preparedFile.filename, "drop.png")
+    XCTAssertEqual(preparedFile.contentType, "image/png")
+
+    let dataProvider = NSItemProvider()
+    dataProvider.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) { completion in
+      completion(pngData, nil)
+      return nil
+    }
+    let dataResult = await TodoImagePreparer.prepareFromItemProvider(dataProvider, usedFilenames: [])
+    let preparedData = try XCTUnwrap(dataResult).get().0
+    XCTAssertEqual(preparedData.contentType, "image/png")
+
+    // If loadFileRepresentation yields nil, startItemProviderLoad fails cleanly with invalidImage without falling back to unbounded in-memory loads.
+    let nilFileProvider = NSItemProvider()
+    nilFileProvider.registerFileRepresentation(forTypeIdentifier: UTType.png.identifier, fileOptions: [], visibility: .all) { completion in
+      completion(nil, false, nil)
+      return nil
+    }
+    let nilFileResult = await TodoImagePreparer.prepareFromItemProvider(nilFileProvider, usedFilenames: [])
+    switch nilFileResult {
+    case .failure(let err):
+      XCTAssertEqual(err as? TodoImagePreparationError, .invalidImage)
+    default:
+      XCTFail("Expected nil loadFileRepresentation to fail with invalidImage")
+    }
+
+    let hugeFile = tempDir.appending(path: "huge-drop.png")
+    FileManager.default.createFile(atPath: hugeFile.path, contents: nil)
+    let handle = try FileHandle(forWritingTo: hugeFile)
+    try handle.truncate(atOffset: UInt64(YunleMigrationFile.maxPreviewBytes + 1))
+    try handle.close()
+    let hugeProvider = NSItemProvider(contentsOf: hugeFile)!
+    let hugeResult = await TodoImagePreparer.prepareFromItemProvider(hugeProvider, usedFilenames: [])
+    switch hugeResult {
+    case .failure(let err):
+      XCTAssertEqual(err as? TodoImagePreparationError, .inputTooLarge)
+    default:
+      XCTFail("Expected oversized dropped file provider to fail with inputTooLarge")
+    }
+
+    // Lazy pasteboard data provider: zero payload reads at maxCount == 0 and on mixed text at requireImageOnly == true;
+    // exactly maxCount reads when capped.
+    final class LazyCountingDataProvider: NSObject, NSPasteboardItemDataProvider {
+      var provideCount = 0
+      let payload: Data
+      init(payload: Data) {
+        self.payload = payload
+      }
+      func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        provideCount += 1
+        item.setData(payload, forType: type)
+      }
+    }
+
+    let lazyProvider = LazyCountingDataProvider(payload: pngData)
+    let lazyPasteboard = NSPasteboard.withUniqueName()
+    defer { lazyPasteboard.releaseGlobally() }
+    let lazyItems: [NSPasteboardItem] = (0..<4).map { _ in
+      let item = NSPasteboardItem()
+      item.setDataProvider(lazyProvider, forTypes: [.png])
+      return item
+    }
+    lazyPasteboard.clearContents()
+    XCTAssertTrue(lazyPasteboard.writeObjects(lazyItems))
+
+    let zeroLazy = TodoImagePreparer.extractClipboardBatch(from: lazyPasteboard, requireImageOnly: false, maxCount: 0)
+    XCTAssertTrue(zeroLazy.inputs.isEmpty)
+    XCTAssertTrue(zeroLazy.exceededLimit)
+    XCTAssertEqual(lazyProvider.provideCount, 0)
+
+    // Non-image file URL at capacity (maxCount == 0) must NOT trip exceededLimit.
+    let nonImageFile = tempDir.appending(path: "notes.txt")
+    try Data("plain text".utf8).write(to: nonImageFile)
+    let nonImagePB = NSPasteboard.withUniqueName()
+    defer { nonImagePB.releaseGlobally() }
+    let nonImageItem = NSPasteboardItem()
+    nonImageItem.setString(nonImageFile.absoluteString, forType: .fileURL)
+    nonImagePB.clearContents()
+    XCTAssertTrue(nonImagePB.writeObjects([nonImageItem]))
+    let nonImageAtCap = TodoImagePreparer.extractClipboardBatch(from: nonImagePB, requireImageOnly: false, maxCount: 0)
+    XCTAssertTrue(nonImageAtCap.inputs.isEmpty)
+    XCTAssertFalse(nonImageAtCap.exceededLimit)
+
+    // Directory named like an image (screenshots.png/) must be rejected by isSupportedImageFileURL and NOT trip exceededLimit at capacity.
+    let dirLooksLikeImage = tempDir.appending(path: "screenshots.png", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: dirLooksLikeImage, withIntermediateDirectories: true)
+    XCTAssertFalse(TodoImagePreparer.isSupportedImageFileURL(dirLooksLikeImage))
+    let dirPB = NSPasteboard.withUniqueName()
+    defer { dirPB.releaseGlobally() }
+    let dirItem = NSPasteboardItem()
+    dirItem.setString(dirLooksLikeImage.absoluteString, forType: .fileURL)
+    dirPB.clearContents()
+    XCTAssertTrue(dirPB.writeObjects([dirItem]))
+    let dirAtCap = TodoImagePreparer.extractClipboardBatch(from: dirPB, requireImageOnly: false, maxCount: 0)
+    XCTAssertTrue(dirAtCap.inputs.isEmpty)
+    XCTAssertFalse(dirAtCap.exceededLimit)
+
+    // Missing/stale .png file URL must also be rejected by isSupportedImageFileURL and NOT trip exceededLimit at capacity.
+    let missingFileURL = tempDir.appending(path: "missing.png")
+    XCTAssertFalse(TodoImagePreparer.isSupportedImageFileURL(missingFileURL))
+    let missingPB = NSPasteboard.withUniqueName()
+    defer { missingPB.releaseGlobally() }
+    let missingItem = NSPasteboardItem()
+    missingItem.setString(missingFileURL.absoluteString, forType: .fileURL)
+    missingPB.clearContents()
+    XCTAssertTrue(missingPB.writeObjects([missingItem]))
+    let missingAtCap = TodoImagePreparer.extractClipboardBatch(from: missingPB, requireImageOnly: false, maxCount: 0)
+    XCTAssertTrue(missingAtCap.inputs.isEmpty)
+    XCTAssertFalse(missingAtCap.exceededLimit)
+
+    // Abandoned drop staging cleanup removes dead-PID session dirs and legacy loose files, while preserving current & live PID dirs.
+    let dropRoot = tempDir.appending(path: "drop-staging-root", directoryHint: .isDirectory)
+    let currentSessionDir = dropRoot.appending(path: "pid-1000-curr", directoryHint: .isDirectory)
+    let samePidStaleDir = dropRoot.appending(path: "pid-1000-prev", directoryHint: .isDirectory)
+    let deadPidDir = dropRoot.appending(path: "pid-999999-dead", directoryHint: .isDirectory)
+    let livePidDir = dropRoot.appending(path: "pid-2000-live", directoryHint: .isDirectory)
+    let legacyLooseFile = dropRoot.appending(path: "loose.png")
+    for dir in [currentSessionDir, samePidStaleDir, deadPidDir, livePidDir] {
+      try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+      try Data("staged".utf8).write(to: dir.appending(path: "item.png"))
+    }
+    try Data("legacy".utf8).write(to: legacyLooseFile)
+    TodoImagePreparer.reclaimAbandonedDropStaging(
+      in: dropRoot,
+      currentProcessID: 1000,
+      currentSessionDirName: "pid-1000-curr",
+      isProcessAlive: { $0 == 2000 }
+    )
+    XCTAssertTrue(FileManager.default.fileExists(atPath: currentSessionDir.path))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: livePidDir.path))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: samePidStaleDir.path))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: deadPidDir.path))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: legacyLooseFile.path))
+
+    let textMixedLazyProvider = LazyCountingDataProvider(payload: pngData)
+    let textMixedPB = NSPasteboard.withUniqueName()
+    defer { textMixedPB.releaseGlobally() }
+    let mixedLazyItem = NSPasteboardItem()
+    mixedLazyItem.setDataProvider(textMixedLazyProvider, forTypes: [.string, .png])
+    textMixedPB.clearContents()
+    XCTAssertTrue(textMixedPB.writeObjects([mixedLazyItem]))
+    let textBlocked = TodoImagePreparer.extractClipboardBatch(from: textMixedPB, requireImageOnly: true, maxCount: 5)
+    XCTAssertTrue(textBlocked.inputs.isEmpty)
+    XCTAssertFalse(textBlocked.exceededLimit)
+    XCTAssertEqual(textMixedLazyProvider.provideCount, 0)
+
+    let cappedLazy = TodoImagePreparer.extractClipboardBatch(from: lazyPasteboard, requireImageOnly: false, maxCount: 2)
+    XCTAssertEqual(cappedLazy.inputs.count, 2)
+    XCTAssertTrue(cappedLazy.exceededLimit)
+    XCTAssertEqual(lazyProvider.provideCount, 2)
+
+    // Byte budget cap stops reading/retaining lazy clipboard payloads once maxTotalBytes is reached.
+    let byteCapProvider = LazyCountingDataProvider(payload: pngData)
+    let byteCapPB = NSPasteboard.withUniqueName()
+    defer { byteCapPB.releaseGlobally() }
+    let byteCapItems: [NSPasteboardItem] = (0..<3).map { _ in
+      let item = NSPasteboardItem()
+      item.setDataProvider(byteCapProvider, forTypes: [.png])
+      return item
+    }
+    byteCapPB.clearContents()
+    XCTAssertTrue(byteCapPB.writeObjects(byteCapItems))
+    let byteCapped = TodoImagePreparer.extractClipboardBatch(
+      from: byteCapPB,
+      requireImageOnly: false,
+      maxCount: 10,
+      maxInputBytes: pngData.count,
+      maxTotalBytes: pngData.count * 2
+    )
+    XCTAssertEqual(byteCapped.inputs.count, 2)
+    XCTAssertFalse(byteCapped.exceededLimit)
+    XCTAssertEqual(byteCapped.tooLargeError, .batchTooLarge)
+    XCTAssertEqual(byteCapProvider.provideCount, 2)
+
+    // Pure oversized item (> maxInputBytes) reports .inputTooLarge when no later image is truncated.
+    let pureOversizedProvider = LazyCountingDataProvider(payload: pngData)
+    let pureOversizedPB = NSPasteboard.withUniqueName()
+    defer { pureOversizedPB.releaseGlobally() }
+    let pureOversizedItem = NSPasteboardItem()
+    pureOversizedItem.setDataProvider(pureOversizedProvider, forTypes: [.png])
+    pureOversizedPB.clearContents()
+    XCTAssertTrue(pureOversizedPB.writeObjects([pureOversizedItem]))
+    let pureOversizedResult = TodoImagePreparer.extractClipboardBatch(
+      from: pureOversizedPB,
+      requireImageOnly: false,
+      maxCount: 10,
+      maxInputBytes: pngData.count - 1,
+      maxTotalBytes: pngData.count * 2
+    )
+    XCTAssertTrue(pureOversizedResult.inputs.isEmpty)
+    XCTAssertFalse(pureOversizedResult.exceededLimit)
+    XCTAssertEqual(pureOversizedResult.tooLargeError, .inputTooLarge)
+    XCTAssertEqual(pureOversizedProvider.provideCount, 1)
+
+    // Oversized item exhausting batch budget before a valid smaller item surfaces .batchTooLarge
+    // without invoking later lazy providers.
+    let bigProvider = LazyCountingDataProvider(payload: pngData)
+    let smallPNG = makeTestPNG(width: 2, height: 2)
+    let smallProvider = LazyCountingDataProvider(payload: smallPNG)
+    let mixedBudgetPB = NSPasteboard.withUniqueName()
+    defer { mixedBudgetPB.releaseGlobally() }
+    let mixedBigItem = NSPasteboardItem()
+    mixedBigItem.setDataProvider(bigProvider, forTypes: [.png])
+    let mixedSmallItem = NSPasteboardItem()
+    mixedSmallItem.setDataProvider(smallProvider, forTypes: [.png])
+    mixedBudgetPB.clearContents()
+    XCTAssertTrue(mixedBudgetPB.writeObjects([mixedBigItem, mixedSmallItem]))
+    let mixedBudgetResult = TodoImagePreparer.extractClipboardBatch(
+      from: mixedBudgetPB,
+      requireImageOnly: false,
+      maxCount: 10,
+      maxInputBytes: pngData.count - 1,
+      maxTotalBytes: pngData.count
+    )
+    XCTAssertTrue(mixedBudgetResult.inputs.isEmpty)
+    XCTAssertFalse(mixedBudgetResult.exceededLimit)
+    XCTAssertEqual(mixedBudgetResult.tooLargeError, .batchTooLarge)
+    XCTAssertEqual(bigProvider.provideCount, 1)
+    XCTAssertEqual(smallProvider.provideCount, 0)
+
+    // Oversized image exhausting batch budget also stops a subsequent lazy .fileURL provider before reading it.
+    final class LazyCountingFileURLProvider: NSObject, NSPasteboardItemDataProvider {
+      let urlString: String
+      var provideCount = 0
+      init(urlString: String) { self.urlString = urlString }
+      func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        provideCount += 1
+        item.setString(urlString, forType: type)
+      }
+    }
+    let bigDataProvider2 = LazyCountingDataProvider(payload: pngData)
+    let lazyFileURLProvider = LazyCountingFileURLProvider(urlString: goodFile.absoluteString)
+    let mixedURLBudgetPB = NSPasteboard.withUniqueName()
+    defer { mixedURLBudgetPB.releaseGlobally() }
+    let mixedDataItem2 = NSPasteboardItem()
+    mixedDataItem2.setDataProvider(bigDataProvider2, forTypes: [.png])
+    let mixedURLItem2 = NSPasteboardItem()
+    mixedURLItem2.setDataProvider(lazyFileURLProvider, forTypes: [.fileURL])
+    mixedURLBudgetPB.clearContents()
+    XCTAssertTrue(mixedURLBudgetPB.writeObjects([mixedDataItem2, mixedURLItem2]))
+    let mixedURLBudgetResult = TodoImagePreparer.extractClipboardBatch(
+      from: mixedURLBudgetPB,
+      requireImageOnly: false,
+      maxCount: 10,
+      maxInputBytes: pngData.count - 1,
+      maxTotalBytes: pngData.count
+    )
+    XCTAssertTrue(mixedURLBudgetResult.inputs.isEmpty)
+    XCTAssertFalse(mixedURLBudgetResult.exceededLimit)
+    XCTAssertEqual(mixedURLBudgetResult.tooLargeError, .batchTooLarge)
+    XCTAssertEqual(bigDataProvider2.provideCount, 1)
+    XCTAssertEqual(lazyFileURLProvider.provideCount, 0)
+
+    // Multiple oversized items (> maxInputBytes) also count toward read budget and bound lazy reads.
+    let oversizedLazyProvider = LazyCountingDataProvider(payload: pngData)
+    let oversizedLazyPB = NSPasteboard.withUniqueName()
+    defer { oversizedLazyPB.releaseGlobally() }
+    let oversizedLazyItems: [NSPasteboardItem] = (0..<4).map { _ in
+      let item = NSPasteboardItem()
+      item.setDataProvider(oversizedLazyProvider, forTypes: [.png])
+      return item
+    }
+    oversizedLazyPB.clearContents()
+    XCTAssertTrue(oversizedLazyPB.writeObjects(oversizedLazyItems))
+    let oversizedCapped = TodoImagePreparer.extractClipboardBatch(
+      from: oversizedLazyPB,
+      requireImageOnly: false,
+      maxCount: 10,
+      maxInputBytes: pngData.count - 1,
+      maxTotalBytes: pngData.count * 2
+    )
+    XCTAssertTrue(oversizedCapped.inputs.isEmpty)
+    XCTAssertFalse(oversizedCapped.exceededLimit)
+    XCTAssertEqual(oversizedCapped.tooLargeError, .batchTooLarge)
+    XCTAssertEqual(oversizedLazyProvider.provideCount, 2)
+  }
+
+  @MainActor
+  func testSelectDropProvidersAllowsNonImageFileURLProbesWithoutConsumingSlot() async throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let pdfURL = dir.appending(path: "doc.pdf")
+    try Data("%PDF-1.4\n".utf8).write(to: pdfURL)
+    let pngURL = dir.appending(path: "image.png")
+    try makeTestPNG(width: 8, height: 8).write(to: pngURL)
+
+    let pdfProvider = try XCTUnwrap(NSItemProvider(contentsOf: pdfURL))
+    let pngProvider = try XCTUnwrap(NSItemProvider(contentsOf: pngURL))
+
+    // Dropping a PDF followed by a PNG with 1 slot remaining must probe both file URLs and let PNG pass.
+    let mixedSelection = TodoImagePreparer.selectDropProvidersForLoading([pdfProvider, pngProvider], remainingCapacity: 1)
+    XCTAssertEqual(mixedSelection.providersToLoad.count, 2)
+    XCTAssertFalse(mixedSelection.preExceededLimit)
+
+    let pdfLoad = await TodoImagePreparer.startItemProviderLoad(pdfProvider).value
+    XCTAssertNil(pdfLoad)
+    let pngLoad = await TodoImagePreparer.startItemProviderLoad(pngProvider).value
+    guard case .success(.fileURL(let loadedPNGURL))? = pngLoad else {
+      XCTFail("Expected PNG fileURL to load for drop")
+      return
+    }
+    XCTAssertEqual(loadedPNGURL, pngURL)
+
+    // Non-fileURL raw image providers probe independently of remainingCapacity up to maxDropImageProbes,
+    // so a corrupt/truncated raw image does not prevent a later valid raw image from reaching preparation.
+    let rawPNGData = makeTestPNG(width: 4, height: 4)
+    let rawProviders = (0..<(TodoImagePreparer.maxDropImageProbes + 1)).map { _ -> NSItemProvider in
+      let provider = NSItemProvider()
+      provider.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) { completion in
+        completion(rawPNGData, nil)
+        return nil
+      }
+      return provider
+    }
+    let twoRawSelection = TodoImagePreparer.selectDropProvidersForLoading(Array(rawProviders.prefix(2)), remainingCapacity: 1)
+    XCTAssertEqual(twoRawSelection.providersToLoad.count, 2)
+    XCTAssertFalse(twoRawSelection.preExceededLimit)
+
+    let cappedRawSelection = TodoImagePreparer.selectDropProvidersForLoading(rawProviders, remainingCapacity: 1)
+    XCTAssertEqual(cappedRawSelection.providersToLoad.count, TodoImagePreparer.maxDropImageProbes)
+    XCTAssertTrue(cappedRawSelection.preExceededLimit)
+
+    // Truncated / header-only PNG payloads must be rejected rather than accepted on header dimensions alone.
+    let fullPNG = makeTestPNG(width: 16, height: 16)
+    let truncatedPNG = Data(fullPNG.prefix(max(1, fullPNG.count - 20)))
+    let headerOnlyPNG = Data(fullPNG.prefix(min(fullPNG.count, 48)))
+    XCTAssertThrowsError(try TodoImagePreparer.prepare(data: truncatedPNG, suggestedFilename: "trunc.png")) { error in
+      XCTAssertEqual(error as? TodoImagePreparationError, .invalidImage)
+    }
+    XCTAssertThrowsError(try TodoImagePreparer.prepare(data: headerOnlyPNG, suggestedFilename: "hdr.png")) { error in
+      XCTAssertEqual(error as? TodoImagePreparationError, .invalidImage)
+    }
+
+    // Zero remaining capacity rejects matching drops upfront.
+    let zeroSelection = TodoImagePreparer.selectDropProvidersForLoading([pdfProvider], remainingCapacity: 0)
+    XCTAssertTrue(zeroSelection.providersToLoad.isEmpty)
+    XCTAssertTrue(zeroSelection.preExceededLimit)
+  }
+
+  private func makeTestTIFF(width: Int, height: Int) -> Data {
+    let rep = NSBitmapImageRep(
+      bitmapDataPlanes: nil,
+      pixelsWide: width,
+      pixelsHigh: height,
+      bitsPerSample: 8,
+      samplesPerPixel: 4,
+      hasAlpha: true,
+      isPlanar: false,
+      colorSpaceName: .deviceRGB,
+      bytesPerRow: 0,
+      bitsPerPixel: 0
+    )!
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    NSColor.systemBlue.setFill()
+    NSRect(x: 0, y: 0, width: width, height: height).fill()
+    NSGraphicsContext.restoreGraphicsState()
+    return rep.tiffRepresentation!
+  }
+
+  private func makeOrientedJPEG(width: Int, height: Int, orientation: Int) throws -> Data {
+    let png = makeTestPNG(width: width, height: height)
+    let source = try XCTUnwrap(CGImageSourceCreateWithData(png as CFData, nil))
+    let cgImage = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+    let output = NSMutableData()
+    let dest = try XCTUnwrap(CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil))
+    CGImageDestinationAddImage(dest, cgImage, [kCGImagePropertyOrientation: orientation] as CFDictionary)
+    XCTAssertTrue(CGImageDestinationFinalize(dest))
+    return output as Data
   }
 
   private func makeTestPNG(width: Int, height: Int) -> Data {

@@ -3552,6 +3552,46 @@
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Immersive/ImmersivePanelSnapOverlay.swift",
       "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+    },
+    {
+      "id": "todo-inspector-add-image",
+      "role": "button",
+      "label": "添加图片",
+      "scene": "panel:todo",
+      "actions": [
+        "press"
+      ],
+      "access": "write",
+      "preconditions": [
+        "YunLeFun Todo account connected",
+        "Task selected in Todo inspector"
+      ],
+      "disabledWhen": null,
+      "idempotent": false,
+      "reviewed": false,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoInspectorView.swift",
+      "notes": "Opens file importer to upload one or more local images to the selected task via COS presigned PUT. Verify in running App before marking reviewed."
+    },
+    {
+      "id": "todo-inspector-paste-image",
+      "role": "button",
+      "label": "粘贴图片",
+      "scene": "panel:todo",
+      "actions": [
+        "press"
+      ],
+      "access": "write",
+      "preconditions": [
+        "YunLeFun Todo account connected",
+        "Task selected in Todo inspector"
+      ],
+      "disabledWhen": null,
+      "idempotent": false,
+      "reviewed": false,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/Productivity/Todo/TodoInspectorView.swift",
+      "notes": "Extracts image(s) from NSPasteboard.general and uploads them to the selected task via COS presigned PUT. Verify in running App before marking reviewed."
     }
   ]
 }

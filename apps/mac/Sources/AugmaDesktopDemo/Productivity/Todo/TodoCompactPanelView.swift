@@ -485,7 +485,7 @@ struct TodoCompactPanelView: View {
           record: record,
           showListName: scope.isCrossList,
           listTitle: store.listTitle(for: record.listID),
-          attachmentCount: store.migrationFiles[record.id]?.count ?? 0,
+          attachmentCount: store.attachmentCount(for: record.id),
           searchHint: searchHint,
           isSelected: expanded,
           lists: store.lists,

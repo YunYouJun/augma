@@ -118,7 +118,10 @@ final class HudAppDelegate: NSObject, NSApplicationDelegate {
     TodoAttachmentPreviewer.shared.cleanupStaleDirectoriesOnLaunch()
     captures.todos.restore()
     if captures.todos.connected {
-      Task { await captures.todos.sync() }
+      Task {
+        await captures.todos.sync()
+        await captures.todos.refreshProfileIfNeeded()
+      }
     }
     workspace.notifications.onOpen = { [weak self] in self?.openModule(.focus) }
     workspace.notifications.activate(installDelegate: false)
