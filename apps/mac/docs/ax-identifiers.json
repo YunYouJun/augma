@@ -889,6 +889,11 @@
       "declaredVia": "accessibilityIdentifier"
     },
     {
+      "id": "todo-microsoft-sync-button",
+      "source": "AugmaDesktopDemo/Productivity/YunleTodoView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
       "id": "todo-new-group",
       "source": "AugmaDesktopDemo/Productivity/Todo/TodoSidebarView.swift",
       "declaredVia": "accessibilityIdentifier"

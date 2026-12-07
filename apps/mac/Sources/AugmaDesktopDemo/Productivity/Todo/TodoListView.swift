@@ -403,6 +403,30 @@ struct TodoListView: View {
       .background(Color.augmaAccent.opacity(0.08))
     }
 
+    if let msMessage = store.microsoftBannerMessage {
+      HStack(spacing: 8) {
+        Image(systemName: store.microsoftBannerIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+          .foregroundStyle(store.microsoftBannerIsError ? Color.augmaCritical : Color.augmaAccent)
+        Text(msMessage)
+          .font(.callout)
+          .foregroundStyle(store.microsoftBannerIsError ? Color.augmaCritical : .primary)
+          .textSelection(.enabled)
+        Spacer()
+        if store.microsoftBannerIsError {
+          Button("重试") { Task { await store.syncMicrosoftTodo() } }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        Button("关闭", systemImage: "xmark") { store.dismissMicrosoftBanner() }
+          .labelStyle(.iconOnly)
+          .buttonStyle(.borderless)
+          .accessibilityLabel(String(appLocalized: "关闭提示"))
+      }
+      .padding(.horizontal, 16)
+      .padding(.vertical, 8)
+      .background((store.microsoftBannerIsError ? Color.augmaCritical : Color.augmaAccent).opacity(0.08))
+    }
+
     if scope == .planned {
       HStack(spacing: 8) {
         Picker("时间范围", selection: $plannedFilter) {

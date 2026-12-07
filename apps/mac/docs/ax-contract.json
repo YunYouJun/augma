@@ -3592,6 +3592,25 @@
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Productivity/Todo/TodoInspectorView.swift",
       "notes": "Extracts image(s) from NSPasteboard.general and uploads them to the selected task via COS presigned PUT. Verify in running App before marking reviewed."
+    },
+    {
+      "id": "todo-microsoft-sync-button",
+      "role": "button",
+      "label": null,
+      "scene": "panel:todo",
+      "actions": [
+        "press"
+      ],
+      "access": "write",
+      "preconditions": [
+        "control is enabled"
+      ],
+      "disabledWhen": "store.syncingMicrosoft || store.working",
+      "idempotent": false,
+      "reviewed": false,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/Productivity/YunleTodoView.swift",
+      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
     }
   ]
 }

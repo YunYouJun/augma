@@ -133,6 +133,7 @@ struct YunleTodoView: View {
       if store.connected {
         await store.syncIfStale()
         await store.refreshProfileIfNeeded()
+        await store.refreshMicrosoftStatus()
       }
       consumePendingFocus()
       consumePendingAbout()
@@ -144,6 +145,7 @@ struct YunleTodoView: View {
           Task {
             await store.syncIfStale()
             await store.refreshProfileIfNeeded()
+            await store.refreshMicrosoftStatus()
           }
         }
       } else if phase == .background || phase == .inactive {
@@ -480,6 +482,7 @@ struct YunleTodoView: View {
       ToolbarItemGroup(placement: .primaryAction) {
         if scope == .myDay { suggestionsToolbarButton }
         sortAndViewMenu
+        microsoftSyncToolbarButton
         syncToolbarButton
         accountToolbarMenu
         inspectorToggleButton
@@ -593,6 +596,7 @@ struct YunleTodoView: View {
 
       if scope == .myDay { suggestionsToolbarButton }
       sortAndViewMenu
+      microsoftSyncToolbarButton
       syncToolbarButton
       accountToolbarMenu
       inspectorToggleButton
@@ -761,6 +765,47 @@ struct YunleTodoView: View {
   }
 
   @ViewBuilder
+  private var microsoftSyncToolbarButton: some View {
+    if store.microsoftStatus?.enabled != false {
+      let isConnected = store.microsoftStatus?.connected == true
+      let title = isConnected ? String(appLocalized: "同步微软") : String(appLocalized: "连接微软")
+      Button {
+        Task { await store.syncMicrosoftTodo() }
+      } label: {
+        if presentation == .standaloneWindow {
+          if store.syncingMicrosoft {
+            ProgressView()
+              .controlSize(.small)
+              .frame(width: 16, height: 16)
+          } else {
+            Label(title, systemImage: "square.and.arrow.down")
+          }
+        } else {
+          HStack(spacing: 4) {
+            ZStack {
+              Image(systemName: "square.and.arrow.down")
+                .opacity(store.syncingMicrosoft ? 0 : 1)
+              if store.syncingMicrosoft {
+                ProgressView()
+                  .controlSize(.mini)
+              }
+            }
+            Text(title)
+          }
+        }
+      }
+      .disabled(store.syncingMicrosoft || store.working)
+      .help(store.syncingMicrosoft
+        ? String(appLocalized: "正在从微软 To Do 同步新增待办…")
+        : (isConnected
+          ? String(appLocalized: "一键增量同步微软 To Do 新增待办")
+          : String(appLocalized: "绑定微软 To Do 并同步新增待办")))
+      .accessibilityLabel(store.syncingMicrosoft ? String(appLocalized: "正在从微软 To Do 同步新增待办…") : title)
+      .accessibilityIdentifier("todo-microsoft-sync-button")
+    }
+  }
+
+  @ViewBuilder
   private var accountToolbarMenu: some View {
     if let label = store.accountLabel {
       Menu {
@@ -779,6 +824,28 @@ struct YunleTodoView: View {
           .disabled(store.working)
         Button("开启待办到点通知") {
           Task { await store.reminders.requestPermission() }
+        }
+        if store.microsoftStatus?.enabled != false {
+          Divider()
+          if store.microsoftStatus?.connected == true {
+            Button("同步微软 To Do 新增待办", systemImage: "square.and.arrow.down") {
+              Task { await store.syncMicrosoftTodo() }
+            }
+            .disabled(store.syncingMicrosoft || store.working)
+            Button("切换微软账号…", systemImage: "person.crop.circle.badge.checkmark") {
+              Task { await store.connectMicrosoftTodo(switchAccount: true) }
+            }
+            .disabled(store.syncingMicrosoft || store.working)
+            Button("解绑微软 To Do", systemImage: "link.badge.minus") {
+              Task { await store.disconnectMicrosoftTodo() }
+            }
+            .disabled(store.syncingMicrosoft || store.working)
+          } else {
+            Button("连接微软 To Do…", systemImage: "link.badge.plus") {
+              Task { await store.connectMicrosoftTodo() }
+            }
+            .disabled(store.syncingMicrosoft || store.working)
+          }
         }
         Divider()
         Button("打开网页版（todo.yunle.fun）", systemImage: "globe") {

@@ -7043,6 +7043,253 @@ extension YunleTodoTests {
     XCTAssertNotNil(store.error)
   }
 
+  func testMicrosoftTodoClientEndpointsAndAuthorizeURLValidation() async throws {
+    actor RequestLog {
+      var methodsAndPaths: [String] = []
+      var nextAuthorizeURL = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?state=ok"
+      func append(_ entry: String) { methodsAndPaths.append(entry) }
+      func setAuthorizeURL(_ value: String) { nextAuthorizeURL = value }
+      func currentAuthorizeURL() -> String { nextAuthorizeURL }
+    }
+    let log = RequestLog()
+
+    let client = YunleTodoClient(transport: { request in
+      let method = request.httpMethod ?? "GET"
+      let path = request.url?.path ?? ""
+      await log.append("\(method) \(path)")
+      let headers = ["Yunle-Todo-Subject": "user-ms"]
+
+      if method == "GET", path == "/v1/integrations/microsoft-todo/status" {
+        let json = """
+        {"enabled":true,"connected":true,"includeCompleted":false,"connectedAt":"2026-12-07T08:00:00.000Z","lastSyncedAt":"2026-12-07T08:05:00.000Z","lastSyncSummary":{"syncedAt":"2026-12-07T08:05:00.000Z","newLists":1,"newTasks":3,"skippedDuplicates":2,"filteredCompleted":0,"oversizedTasks":0}}
+        """
+        return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+      }
+      if method == "POST", path == "/v1/integrations/microsoft-todo/connect" {
+        let authorizeURL = await log.currentAuthorizeURL()
+        let payload = try JSONEncoder().encode(["authorizeUrl": authorizeURL])
+        return (payload, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+      }
+      if method == "POST", path == "/v1/integrations/microsoft-todo/sync" {
+        let json = """
+        {"syncedAt":"2026-12-07T08:10:00.000Z","newLists":0,"newTasks":2,"skippedDuplicates":1,"filteredCompleted":0,"oversizedTasks":0}
+        """
+        return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+      }
+      if method == "DELETE", path == "/v1/integrations/microsoft-todo" {
+        return (Data(#"{"ok":true}"#.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+      }
+      XCTFail("Unexpected request: \(method) \(path)")
+      throw URLError(.badURL)
+    })
+
+    let status = try await client.microsoftTodoStatus(access: "access-token-123456", uid: "user-ms")
+    XCTAssertTrue(status.enabled)
+    XCTAssertTrue(status.connected)
+    XCTAssertEqual(status.lastSyncSummary?.newTasks, 3)
+
+    let validURL = try await client.connectMicrosoftTodo(access: "access-token-123456", uid: "user-ms")
+    XCTAssertEqual(validURL.host, "login.microsoftonline.com")
+
+    await log.setAuthorizeURL("https://evil.example/oauth")
+    do {
+      _ = try await client.connectMicrosoftTodo(access: "access-token-123456", uid: "user-ms")
+      XCTFail("Expected invalid_microsoft_authorize_url")
+    } catch let error as YunleTodoError {
+      XCTAssertEqual(error.code, "invalid_microsoft_authorize_url")
+    }
+
+    await log.setAuthorizeURL("https://user:secret@login.microsoftonline.com/common/oauth2")
+    do {
+      _ = try await client.connectMicrosoftTodo(access: "access-token-123456", uid: "user-ms")
+      XCTFail("Expected credential-bearing URL rejection")
+    } catch let error as YunleTodoError {
+      XCTAssertEqual(error.code, "invalid_microsoft_authorize_url")
+    }
+
+    let summary = try await client.syncMicrosoftTodo(includeCompleted: false, access: "access-token-123456", uid: "user-ms")
+    XCTAssertEqual(summary.newTasks, 2)
+    XCTAssertEqual(summary.skippedDuplicates, 1)
+
+    try await client.disconnectMicrosoftTodo(access: "access-token-123456", uid: "user-ms")
+    let recorded = await log.methodsAndPaths
+    XCTAssertEqual(recorded, [
+      "GET /v1/integrations/microsoft-todo/status",
+      "POST /v1/integrations/microsoft-todo/connect",
+      "POST /v1/integrations/microsoft-todo/connect",
+      "POST /v1/integrations/microsoft-todo/connect",
+      "POST /v1/integrations/microsoft-todo/sync",
+      "DELETE /v1/integrations/microsoft-todo",
+    ])
+  }
+
+  @MainActor
+  func testStoreSyncMicrosoftTodoConnectsPullsAndResetsOnDisconnect() async throws {
+    final class Vault: YunleAccountStorage {
+      var stored: YunleAccount?
+      func load() throws -> YunleAccount? { stored }
+      func save(_ account: YunleAccount) throws { stored = account }
+      func remove() throws { stored = nil }
+    }
+
+    actor MockServer {
+      var connected = false
+      var forceReauthOnNextSync = false
+      var nextCursor = 0
+      var tasks: [(id: UUID, title: String)] = []
+      var lastConnectSwitchAccount: Bool?
+      var disconnectCalled = false
+
+      func setConnected(_ value: Bool) { connected = value }
+      func setForceReauth(_ value: Bool) { forceReauthOnNextSync = value }
+      func addSyncedTask(title: String) {
+        let id = UUID()
+        tasks.append((id: id, title: title))
+        nextCursor += 1
+      }
+
+      func handle(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
+        let method = request.httpMethod ?? "GET"
+        let path = request.url?.path ?? ""
+        let headers = ["Yunle-Todo-Subject": "user-ms"]
+
+        if method == "GET", path == "/v1/integrations/microsoft-todo/status" {
+          let summaryJSON: String
+          if connected && !tasks.isEmpty {
+            summaryJSON = #"{"syncedAt":"2026-12-07T08:00:00.000Z","newLists":0,"newTasks":1,"skippedDuplicates":0,"filteredCompleted":0,"oversizedTasks":0}"#
+          } else {
+            summaryJSON = "null"
+          }
+          let json = """
+          {"enabled":true,"connected":\(connected ? "true" : "false"),"includeCompleted":false,"connectedAt":null,"lastSyncedAt":null,"lastSyncSummary":\(summaryJSON)}
+          """
+          return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+
+        if method == "POST", path == "/v1/integrations/microsoft-todo/connect" {
+          if let body = request.httpBody,
+             let decoded = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
+            lastConnectSwitchAccount = decoded["switchAccount"] as? Bool
+          }
+          let json = #"{"authorizeUrl":"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?state=store-test"}"#
+          return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+
+        if method == "POST", path == "/v1/integrations/microsoft-todo/sync" {
+          if forceReauthOnNextSync {
+            forceReauthOnNextSync = false
+            connected = false
+            let err = #"{"statusCode":409,"error":"microsoft_reauth_required","message":"微软 To Do 授权已过期，请重新连接"}"#
+            return (Data(err.utf8), HTTPURLResponse(url: request.url!, statusCode: 409, httpVersion: nil, headerFields: headers)!)
+          }
+          addSyncedTask(title: "Microsoft Incremental Task")
+          let json = #"{"syncedAt":"2026-12-07T08:12:00.000Z","newLists":1,"newTasks":1,"skippedDuplicates":0,"filteredCompleted":0,"oversizedTasks":0}"#
+          return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+
+        if method == "DELETE", path == "/v1/integrations/microsoft-todo" {
+          disconnectCalled = true
+          connected = false
+          return (Data(#"{"ok":true}"#.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+
+        if method == "GET", path == "/v1/todos/sync" {
+          let cursorParam = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+            .queryItems?
+            .first(where: { $0.name == "cursor" })?
+            .value ?? "0"
+          let requestedCursor = Int(cursorParam) ?? 0
+          let itemsJSON: String
+          if requestedCursor < nextCursor, let latest = tasks.last {
+            itemsJSON = """
+            [{"id":"\(latest.id.uuidString.lowercased())","kind":"task","version":1,"deletedAt":null,"value":{"title":"\(latest.title)","status":"notStarted","importance":"normal"}}]
+            """
+          } else {
+            itemsJSON = "[]"
+          }
+          let json = """
+          {"records":\(itemsJSON),"cursor":"\(nextCursor)","hasMore":false}
+          """
+          return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+
+        throw URLError(.badURL)
+      }
+    }
+
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }
+
+    let vault = Vault()
+    vault.stored = YunleAccount(
+      uid: "user-ms",
+      label: "ms-user",
+      access: "access-token-ms-123456",
+      refresh: "refresh-token-ms-123456",
+      expires: .now.addingTimeInterval(3600),
+      issuer: YunleTodoOAuth.issuer,
+      clientID: YunleTodoOAuth.clientID
+    )
+
+    let server = MockServer()
+    var openedURLs: [URL] = []
+    let client = YunleTodoClient(transport: { request in
+      try await server.handle(request)
+    })
+    let store = YunleTodoStore(
+      defaults: defaults,
+      vault: vault,
+      client: client,
+      pendingDirectory: directory,
+      reminders: TodoReminderScheduler(enabled: false),
+      openExternalURL: { url in openedURLs.append(url) }
+    )
+
+    // 1. Disconnected: clicking sync starts browser OAuth connect flow
+    await store.syncMicrosoftTodo()
+    XCTAssertEqual(openedURLs.count, 1)
+    XCTAssertEqual(openedURLs.first?.host, "login.microsoftonline.com")
+    XCTAssertTrue(store.pendingMicrosoftBrowserConnect)
+    XCTAssertFalse(store.microsoftBannerIsError)
+
+    // 2. User completes browser auth and returns: refreshMicrosoftStatus pulls new tasks automatically
+    await server.setConnected(true)
+    await server.addSyncedTask(title: "Imported on Connect")
+    await store.refreshMicrosoftStatus()
+    XCTAssertFalse(store.pendingMicrosoftBrowserConnect)
+    XCTAssertEqual(store.microsoftStatus?.connected, true)
+    XCTAssertTrue(store.records.values.contains(where: { $0.title == "Imported on Connect" }))
+    XCTAssertFalse(store.microsoftBannerIsError)
+
+    // 3. Connected one-click incremental sync pulls new Microsoft task
+    await store.syncMicrosoftTodo()
+    XCTAssertEqual(store.microsoftStatus?.lastSyncSummary?.newTasks, 1)
+    XCTAssertTrue(store.records.values.contains(where: { $0.title == "Microsoft Incremental Task" }))
+    XCTAssertFalse(store.microsoftBannerIsError)
+
+    // 4. 409 microsoft_reauth_required automatically opens reconnect flow with switchAccount=true
+    await server.setForceReauth(true)
+    await store.syncMicrosoftTodo()
+    XCTAssertEqual(openedURLs.count, 2)
+    let switchAccountFlag = await server.lastConnectSwitchAccount
+    XCTAssertEqual(switchAccountFlag, true)
+    XCTAssertEqual(store.microsoftStatus?.connected, false)
+
+    // 5. Disconnecting Microsoft clears link state; disconnecting Yunle clears all session state
+    await server.setConnected(true)
+    await store.disconnectMicrosoftTodo()
+    let disconnected = await server.disconnectCalled
+    XCTAssertTrue(disconnected)
+    XCTAssertEqual(store.microsoftStatus?.connected, false)
+
+    store.disconnect()
+    XCTAssertNil(store.microsoftStatus)
+    XCTAssertNil(store.microsoftBannerMessage)
+    XCTAssertFalse(store.pendingMicrosoftBrowserConnect)
+  }
+
   private func makeSolidPNG(width: Int, height: Int) -> Data {
     let rep = NSBitmapImageRep(
       bitmapDataPlanes: nil,

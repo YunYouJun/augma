@@ -139,6 +139,32 @@ struct TodoAttachmentDeleteResponse: Decodable, Equatable, Sendable {
   let record: YunleTodoRecord
 }
 
+struct YunleMicrosoftSyncSummary: Codable, Equatable, Sendable {
+  let syncedAt: String
+  let newLists: Int
+  let newTasks: Int
+  let skippedDuplicates: Int
+  let filteredCompleted: Int
+  let oversizedTasks: Int
+}
+
+struct YunleMicrosoftStatus: Decodable, Equatable, Sendable {
+  let enabled: Bool
+  let connected: Bool
+  let includeCompleted: Bool
+  let connectedAt: String?
+  let lastSyncedAt: String?
+  let lastSyncSummary: YunleMicrosoftSyncSummary?
+}
+
+struct YunleMicrosoftConnectResponse: Decodable, Equatable, Sendable {
+  let authorizeUrl: String
+}
+
+private struct YunleMicrosoftDisconnectResponse: Decodable {
+  let ok: Bool
+}
+
 struct YunleTodoError: LocalizedError, Sendable {
   let status: Int
   let code: String?
@@ -152,6 +178,20 @@ struct YunleTodoError: LocalizedError, Sendable {
     case (409, "attachment_limit_exceeded"): String(appLocalized: "单条待办最多保留 20 个附件。")
     case (409, "upload_incomplete"): String(appLocalized: "图片直传未完成或校验不匹配，请重试。")
     case (409, _): String(appLocalized: "待办已在其他设备更新。已刷新数据，请核对后重试。")
+    case (_, "microsoft_integration_unavailable"):
+      String(appLocalized: "云乐坊服务端暂未开启微软 To Do 同步集成，请确认后端已配置。")
+    case (_, "microsoft_not_connected"):
+      String(appLocalized: "尚未绑定微软 To Do 账号，请先完成授权绑定。")
+    case (_, "microsoft_reauth_required"):
+      String(appLocalized: "微软 To Do 授权已失效，请重新连接微软账号。")
+    case (_, "microsoft_throttled"):
+      String(appLocalized: "微软 To Do 接口请求过于频繁，请稍后重试。")
+    case (_, "microsoft_auth_unavailable"), (_, "microsoft_token_error"):
+      String(appLocalized: "微软授权服务暂不可用，请稍后重试。")
+    case (_, "microsoft_graph_error"):
+      String(appLocalized: "拉取微软 To Do 数据失败，请稍后重试。")
+    case (_, "invalid_microsoft_authorize_url"):
+      String(appLocalized: "微软授权链接无效，请稍后重试。")
     case (_, "attachments_unavailable"), (_, "not_implemented"), (501, _):
       String(appLocalized: "云乐坊服务端暂未开启图片附件接口，请确认后端已部署。")
     case (404, "not_found"), (404, _):
@@ -204,6 +244,14 @@ struct YunleTodoClient: Sendable {
     "unsupported_media_type",
     "quota_exceeded",
     "subject_mismatch",
+    "microsoft_integration_unavailable",
+    "microsoft_not_connected",
+    "microsoft_reauth_required",
+    "microsoft_throttled",
+    "microsoft_auth_unavailable",
+    "microsoft_graph_error",
+    "microsoft_token_error",
+    "invalid_microsoft_authorize_url",
   ]
   #if AUGMA_TODO_DEVELOPMENT
   static let api = URL(string: "https://todo-api.yunle.localhost:3461")!
@@ -497,6 +545,95 @@ struct YunleTodoClient: Sendable {
       result["Content-Type"] = expectedContentType
     }
     return result
+  }
+
+  static let defaultAllowedMicrosoftAuthHosts: Set<String> = [
+    "login.microsoftonline.com",
+    "login.microsoftonline.cn",
+    "login.live.com",
+  ]
+
+  static func validatedMicrosoftAuthorizeURL(_ raw: String,
+                                             allowedHosts: Set<String> = YunleTodoClient.defaultAllowedMicrosoftAuthHosts) throws -> URL {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let url = URL(string: trimmed),
+          let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+          let scheme = components.scheme?.lowercased(),
+          let rawHost = components.host, !rawHost.isEmpty,
+          components.user == nil, components.password == nil else {
+      throw YunleTodoError(status: 502, code: "invalid_microsoft_authorize_url")
+    }
+    let host = rawHost.lowercased()
+    #if AUGMA_TODO_DEVELOPMENT
+    if (scheme == "http" || scheme == "https"), host == "localhost" || host == "127.0.0.1" {
+      return url
+    }
+    #endif
+    guard scheme == "https",
+          components.port == nil || components.port == 443,
+          allowedHosts.contains(host) else {
+      throw YunleTodoError(status: 502, code: "invalid_microsoft_authorize_url")
+    }
+    return url
+  }
+
+  func microsoftTodoStatus(access: String, uid: String) async throws -> YunleMicrosoftStatus {
+    let url = Self.api.appending(path: "v1/integrations/microsoft-todo/status")
+    return try await request(url, token: access, expectedSubject: uid)
+  }
+
+  func connectMicrosoftTodo(includeCompleted: Bool? = nil,
+                            autoSync: Bool = true,
+                            switchAccount: Bool = false,
+                            access: String,
+                            uid: String,
+                            allowedHosts: Set<String> = YunleTodoClient.defaultAllowedMicrosoftAuthHosts) async throws -> URL {
+    struct Body: Encodable {
+      let includeCompleted: Bool?
+      let autoSync: Bool
+      let switchAccount: Bool
+    }
+    let url = Self.api.appending(path: "v1/integrations/microsoft-todo/connect")
+    let payload = try JSONEncoder().encode(Body(
+      includeCompleted: includeCompleted,
+      autoSync: autoSync,
+      switchAccount: switchAccount
+    ))
+    let response: YunleMicrosoftConnectResponse = try await request(
+      url,
+      token: access,
+      method: "POST",
+      data: payload,
+      expectedSubject: uid
+    )
+    return try Self.validatedMicrosoftAuthorizeURL(response.authorizeUrl, allowedHosts: allowedHosts)
+  }
+
+  func syncMicrosoftTodo(includeCompleted: Bool? = nil,
+                         access: String,
+                         uid: String) async throws -> YunleMicrosoftSyncSummary {
+    struct Body: Encodable {
+      let includeCompleted: Bool?
+    }
+    let url = Self.api.appending(path: "v1/integrations/microsoft-todo/sync")
+    let payload = try JSONEncoder().encode(Body(includeCompleted: includeCompleted))
+    return try await request(
+      url,
+      token: access,
+      method: "POST",
+      data: payload,
+      expectedSubject: uid
+    )
+  }
+
+  func disconnectMicrosoftTodo(access: String, uid: String) async throws {
+    let url = Self.api.appending(path: "v1/integrations/microsoft-todo")
+    let _: YunleMicrosoftDisconnectResponse = try await request(
+      url,
+      token: access,
+      method: "DELETE",
+      expectedSubject: uid
+    )
   }
 
   static func validatedAttachmentID(_ raw: String) throws -> String {
