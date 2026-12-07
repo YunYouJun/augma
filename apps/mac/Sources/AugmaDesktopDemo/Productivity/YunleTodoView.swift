@@ -134,6 +134,7 @@ struct YunleTodoView: View {
         await store.syncIfStale()
         await store.refreshProfileIfNeeded()
         await store.refreshMicrosoftStatus()
+        await store.refreshAttachmentQuota()
       }
       consumePendingFocus()
       consumePendingAbout()
@@ -146,6 +147,7 @@ struct YunleTodoView: View {
             await store.syncIfStale()
             await store.refreshProfileIfNeeded()
             await store.refreshMicrosoftStatus()
+            await store.refreshAttachmentQuota()
           }
         }
       } else if phase == .background || phase == .inactive {
@@ -159,6 +161,9 @@ struct YunleTodoView: View {
     }
     .onChange(of: store.sessionRevision) { _, _ in
       resetSessionPresentationState()
+      if store.connected {
+        Task { await store.refreshAttachmentQuota() }
+      }
     }
     .onChange(of: store.pendingFocusTaskID) { _, _ in
       consumePendingFocus()
@@ -726,7 +731,11 @@ struct YunleTodoView: View {
   @ViewBuilder
   private var syncToolbarButton: some View {
     let base = Button {
-      Task { await store.sync() }
+      Task {
+        if await store.sync() {
+          await store.refreshAttachmentQuota()
+        }
+      }
     } label: {
       if presentation == .standaloneWindow {
         if store.syncing {
@@ -815,9 +824,39 @@ struct YunleTodoView: View {
             .font(.caption)
             .foregroundStyle(.secondary)
         }
+        if let quota = store.attachmentQuota {
+          let usedText = ByteCountFormatter.string(fromByteCount: max(0, quota.usedBytes), countStyle: .file)
+          let totalText = ByteCountFormatter.string(fromByteCount: max(0, quota.quotaBytes), countStyle: .file)
+          let baseText = String(format: String(appLocalized: "附件空间：已用 %1$@ / %2$@"), usedText, totalText)
+          Text(quota.isOverQuota ? baseText + String(appLocalized: "（已超额）") : baseText)
+            .font(.caption)
+            .foregroundStyle(quota.isOverQuota ? .orange : .secondary)
+        }
         Divider()
         Button("关联迁移附件…") { choosingBackup = true }
-          .disabled(store.working)
+          .disabled(store.working || store.migratingAttachments)
+        if store.migratingAttachments || store.pendingMigrationImageCount > 0 {
+          if let progress = store.migrationUploadProgress {
+            Button(
+              String(
+                format: String(appLocalized: "正在上传迁移图片（%1$lld/%2$lld）…"),
+                Int64(progress.completed),
+                Int64(progress.total)
+              )
+            ) {}
+              .disabled(true)
+          } else {
+            Button(
+              String(
+                format: String(appLocalized: "将迁移图片上传至云端（%lld）"),
+                Int64(store.pendingMigrationImageCount)
+              )
+            ) {
+              Task { _ = await store.migrateLocalAttachmentsToCloud() }
+            }
+            .disabled(store.working || store.migratingAttachments)
+          }
+        }
         Button("导出分组配置…") { exportGroupConfiguration() }
           .disabled(store.working)
         Button("导入分组配置…") { importingGroupConfig = true }

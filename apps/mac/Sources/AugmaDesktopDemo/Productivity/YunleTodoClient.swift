@@ -139,6 +139,15 @@ struct TodoAttachmentDeleteResponse: Decodable, Equatable, Sendable {
   let record: YunleTodoRecord
 }
 
+struct TodoAttachmentQuota: Decodable, Equatable, Sendable {
+  let quotaBytes: Int64
+  let usedBytes: Int64
+  let reservedBytes: Int64
+  let availableBytes: Int64
+  let isOverQuota: Bool
+  let membershipActive: Bool
+}
+
 struct YunleMicrosoftSyncSummary: Codable, Equatable, Sendable {
   let syncedAt: String
   let newLists: Int
@@ -227,6 +236,7 @@ struct YunleTodoClient: Sendable {
     "todo-attachments.yunle.fun",
     "todo-files.yunle.fun",
     "cos-todo.yunle.fun",
+    "yunlefun-todo-prod-1325586649.cos.ap-guangzhou.myqcloud.com",
   ]
   private static let knownLogErrorCodes: Set<String> = [
     "invalid_grant",
@@ -460,6 +470,11 @@ struct YunleTodoClient: Sendable {
       throw YunleTodoError(status: 413, code: "attachment_too_large")
     }
     return body
+  }
+
+  func fetchAttachmentQuota(access: String, uid: String) async throws -> TodoAttachmentQuota {
+    let url = Self.api.appending(path: "v1/todos/attachments/quota")
+    return try await request(url, token: access, method: "GET", expectedSubject: uid)
   }
 
   func deleteAttachment(taskID: UUID,

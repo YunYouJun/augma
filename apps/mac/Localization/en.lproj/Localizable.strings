@@ -2040,3 +2040,15 @@
 "切换微软账号…" = "Switch Microsoft Account…";
 "解绑微软 To Do" = "Disconnect Microsoft To Do";
 "连接微软 To Do…" = "Connect Microsoft To Do…";
+"没有需要上传到云端的迁移图片。" = "No migrated images to upload to the cloud.";
+"已上传 %lld 张迁移图片，因云盘空间已满而停止。请删除旧附件或升级会员后继续。" = "Uploaded %lld migrated image(s), then stopped because cloud storage is full. Remove old attachments or upgrade membership to continue.";
+"已上传 %1$lld 张迁移图片，%2$lld 张跳过，%3$lld 张上传失败。" = "Uploaded %1$lld migrated image(s), skipped %2$lld, %3$lld failed.";
+"已将 %1$lld 张迁移图片上传至云端，跳过 %2$lld 张重复图片。" = "Uploaded %1$lld migrated image(s) to the cloud; skipped %2$lld duplicate(s).";
+"已将 %lld 张迁移图片上传至云端。" = "Uploaded %lld migrated image(s) to the cloud.";
+"所有 %lld 张迁移图片均已在云端，无需重复上传。" = "All %lld migrated image(s) are already in the cloud.";
+"附件空间：已用 %1$@ / %2$@" = "Attachment storage: %1$@ / %2$@";
+"（已超额）" = " (Over Quota)";
+"正在上传迁移图片（%1$lld/%2$lld）…" = "Uploading migrated images (%1$lld/%2$lld)…";
+"将迁移图片上传至云端（%lld）" = "Upload Migrated Images to Cloud (%lld)";
+"附件空间已超额，请删除旧附件后继续上传" = "Attachment storage quota exceeded. Remove old attachments to continue uploading.";
+"附件空间已满，请删除旧附件后继续上传" = "Attachment storage is full. Remove old attachments to continue uploading.";

@@ -7290,6 +7290,812 @@ extension YunleTodoTests {
     XCTAssertFalse(store.pendingMicrosoftBrowserConnect)
   }
 
+  @MainActor
+  func testAttachmentQuotaFetchRefreshDeleteAndUnavailable() async throws {
+    final class Vault: YunleAccountStorage {
+      var stored: YunleAccount?
+      func load() throws -> YunleAccount? { stored }
+      func save(_ account: YunleAccount) throws { stored = account }
+      func remove() throws { stored = nil }
+    }
+
+    XCTAssertTrue(
+      YunleTodoClient.defaultAllowedObjectHosts.contains("yunlefun-todo-prod-1325586649.cos.ap-guangzhou.myqcloud.com")
+    )
+
+    let taskID = UUID()
+    let pngData = makeSolidPNG(width: 8, height: 8)
+    let pngSHA = TodoImagePreparer.sha256Hex(pngData)
+    let attachmentID = "att_quota_test_1"
+
+    actor MockQuotaServer {
+      let taskID: UUID
+      let attachmentID: String
+      let pngData: Data
+      let pngSHA: String
+      var usedBytes: Int64 = 1024
+      var quotaBytes: Int64 = 100 * 1024 * 1024
+      var unavailable = false
+
+      init(taskID: UUID, attachmentID: String, pngData: Data, pngSHA: String) {
+        self.taskID = taskID
+        self.attachmentID = attachmentID
+        self.pngData = pngData
+        self.pngSHA = pngSHA
+      }
+
+      func setUnavailable(_ flag: Bool) { unavailable = flag }
+
+      func handle(_ request: URLRequest) throws -> (Data, URLResponse) {
+        let headers = ["Content-Type": "application/json", "Yunle-Todo-Subject": "user-quota"]
+        let url = request.url!
+        if url.host == "yunlefun-todo-prod-1325586649.cos.ap-guangzhou.myqcloud.com",
+           request.httpMethod == "PUT" {
+          return (Data(), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+
+        let path = url.path
+        if request.httpMethod == "GET", path == "/v1/todos/attachments/quota" {
+          if unavailable {
+            let err = #"{"error":"attachments_unavailable","message":"disabled"}"#
+            return (Data(err.utf8), HTTPURLResponse(url: url, statusCode: 501, httpVersion: nil, headerFields: headers)!)
+          }
+          let avail = max(Int64(0), quotaBytes - usedBytes)
+          let over = usedBytes > quotaBytes
+          let json = """
+          {"quotaBytes":\(quotaBytes),"usedBytes":\(usedBytes),"reservedBytes":0,"availableBytes":\(avail),"isOverQuota":\(over),"membershipActive":false}
+          """
+          return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+
+        if request.httpMethod == "GET", path == "/v1/todos/sync" {
+          let cursorParam = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "cursor" })?.value ?? "0"
+          let recordsJSON = cursorParam == "0"
+            ? #"[{"id":"\#(taskID.uuidString.lowercased())","kind":"task","version":1,"deletedAt":null,"value":{"title":"Quota Task","status":"notStarted","importance":"normal"}}]"#
+            : "[]"
+          let json = #"{"records":\#(recordsJSON),"cursor":"1","hasMore":false}"#
+          return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+
+        if request.httpMethod == "POST", path == "/v1/todos/tasks/\(taskID.uuidString.lowercased())/attachments/presign" {
+          let expiresAt = TodoDateCoding.isoString(from: Date().addingTimeInterval(300))
+          let json = """
+          {"attachmentId":"\(attachmentID)","uploadUrl":"https://yunlefun-todo-prod-1325586649.cos.ap-guangzhou.myqcloud.com/todo/u/\(attachmentID).png","method":"PUT","headers":{"Content-Type":"image/png","Content-Length":"\(pngData.count)"},"expiresAt":"\(expiresAt)"}
+          """
+          return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+
+        if request.httpMethod == "POST", path == "/v1/todos/tasks/\(taskID.uuidString.lowercased())/attachments/\(attachmentID)/commit" {
+          usedBytes += Int64(pngData.count)
+          let attJSON = """
+          {"id":"\(attachmentID)","name":"shot.png","contentType":"image/png","size":\(pngData.count),"sha256":"\(pngSHA)","width":8,"height":8}
+          """
+          let json = """
+          {"attachment":\(attJSON),"record":{"id":"\(taskID.uuidString.lowercased())","kind":"task","version":2,"deletedAt":null,"value":{"title":"Quota Task","status":"notStarted","importance":"normal","attachments":[\(attJSON)]}}}
+          """
+          return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+
+        if request.httpMethod == "DELETE", path == "/v1/todos/tasks/\(taskID.uuidString.lowercased())/attachments/\(attachmentID)" {
+          usedBytes = max(0, usedBytes - Int64(pngData.count))
+          let json = """
+          {"record":{"id":"\(taskID.uuidString.lowercased())","kind":"task","version":3,"deletedAt":null,"value":{"title":"Quota Task","status":"notStarted","importance":"normal","attachments":[]}}}
+          """
+          return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+
+        throw URLError(.badURL)
+      }
+    }
+
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let attachmentsDir = directory.appending(path: "attachments")
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }
+
+    let vault = Vault()
+    vault.stored = YunleAccount(
+      uid: "user-quota",
+      label: "quota-user",
+      access: "access-token-quota-12345",
+      refresh: "refresh-token-quota-12345",
+      expires: .now.addingTimeInterval(3600),
+      issuer: YunleTodoOAuth.issuer,
+      clientID: YunleTodoOAuth.clientID
+    )
+
+    let server = MockQuotaServer(taskID: taskID, attachmentID: attachmentID, pngData: pngData, pngSHA: pngSHA)
+    let client = YunleTodoClient(transport: { try await server.handle($0) })
+    let directQuota = try await client.fetchAttachmentQuota(access: "access-token-quota-12345", uid: "user-quota")
+    XCTAssertEqual(directQuota, TodoAttachmentQuota(
+      quotaBytes: 100 * 1024 * 1024,
+      usedBytes: 1024,
+      reservedBytes: 0,
+      availableBytes: 100 * 1024 * 1024 - 1024,
+      isOverQuota: false,
+      membershipActive: false
+    ))
+
+    let store = YunleTodoStore(
+      defaults: defaults,
+      vault: vault,
+      client: client,
+      pendingDirectory: directory.appending(path: "pending"),
+      cacheDirectory: directory.appending(path: "cache"),
+      attachmentsDirectory: attachmentsDir,
+      attachmentKeyStorage: MemoryTodoAttachmentKeyStorage(),
+      reminders: TodoReminderScheduler(enabled: false)
+    )
+
+    let synced = await store.sync()
+    XCTAssertTrue(synced)
+    await store.refreshAttachmentQuota()
+    XCTAssertEqual(store.attachmentQuota?.usedBytes, 1024)
+
+    @MainActor
+    func waitUntilQuotaUsedBytes(_ expected: Int64, timeout: TimeInterval = 2.0) async -> Bool {
+      let deadline = Date().addingTimeInterval(timeout)
+      while Date() < deadline {
+        if store.attachmentQuota?.usedBytes == expected {
+          return true
+        }
+        await Task.yield()
+      }
+      return store.attachmentQuota?.usedBytes == expected
+    }
+
+    let prepared = try TodoImagePreparer.prepare(data: pngData, suggestedFilename: "shot.png", utTypeHint: .png)
+    await store.uploadPreparedImages([prepared], to: taskID)
+    let uploadedQuotaUpdated = await waitUntilQuotaUsedBytes(1024 + Int64(pngData.count))
+    XCTAssertTrue(uploadedQuotaUpdated)
+    XCTAssertEqual(store.attachmentQuota?.usedBytes, 1024 + Int64(pngData.count))
+
+    guard let uploadedAttachment = store.records[taskID]?.cloudAttachments.first else {
+      return XCTFail("Expected committed cloud attachment")
+    }
+    let deleted = await store.deleteCloudAttachment(uploadedAttachment, from: taskID)
+    XCTAssertTrue(deleted)
+    let deletedQuotaUpdated = await waitUntilQuotaUsedBytes(1024)
+    XCTAssertTrue(deletedQuotaUpdated)
+    XCTAssertEqual(store.attachmentQuota?.usedBytes, 1024)
+
+    // 501 attachments_unavailable clears attachmentQuota silently without setting store.error
+    await server.setUnavailable(true)
+    await store.refreshAttachmentQuota()
+    XCTAssertNil(store.attachmentQuota)
+    XCTAssertNil(store.error)
+
+    await server.setUnavailable(false)
+    await store.refreshAttachmentQuota()
+    XCTAssertNotNil(store.attachmentQuota)
+
+    store.disconnect()
+    XCTAssertNil(store.attachmentQuota)
+  }
+
+  @MainActor
+  func testMigrateLocalAttachmentsToCloudDedupsAndStopsOnQuotaExceeded() async throws {
+    final class Vault: YunleAccountStorage {
+      var stored: YunleAccount?
+      func load() throws -> YunleAccount? { stored }
+      func save(_ account: YunleAccount) throws { stored = account }
+      func remove() throws { stored = nil }
+    }
+
+    func migratedUUID(listID: String, taskID: String) throws -> UUID {
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = .withoutEscapingSlashes
+      var bytes = Array(SHA256.hash(data: try encoder.encode(["yunlefun/microsoft-todo-backup", "task", listID, taskID])).prefix(16))
+      bytes[6] = (bytes[6] & 0x0f) | 0x80
+      bytes[8] = (bytes[8] & 0x0f) | 0xa0
+      return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                         bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
+    }
+
+    let task1ID = try migratedUUID(listID: "ms-list-1", taskID: "ms-task-1")
+    let task2ID = try migratedUUID(listID: "ms-list-1", taskID: "ms-task-2")
+    let imgDup = makeSolidPNG(width: 4, height: 4)
+    let imgFirst = makeSolidPNG(width: 6, height: 6)
+    let imgSecond = makeSolidPNG(width: 9, height: 9)
+    let imgThird = makeSolidPNG(width: 11, height: 11)
+    let dupPrepared = try TodoImagePreparer.prepare(data: imgDup, suggestedFilename: "dup.png", utTypeHint: .png)
+    let preparedFirst = try TodoImagePreparer.prepare(data: imgFirst, suggestedFilename: "first.png", utTypeHint: .png)
+
+    let backupJSON = """
+    {
+      "version": 1,
+      "format": "yunlefun/microsoft-todo-backup",
+      "lists": [{
+        "id": "ms-list-1",
+        "tasks": [
+          {
+            "id": "ms-task-1",
+            "attachments": [
+              {"id":"att-dup","name":"dup.png","contentBytes":"\(dupPrepared.data.base64EncodedString())","sha256":"\(dupPrepared.sha256)","size":\(dupPrepared.data.count)},
+              {"id":"att-1","name":"first.png","contentBytes":"\(imgFirst.base64EncodedString())","sha256":"\(TodoImagePreparer.sha256Hex(imgFirst))","size":\(imgFirst.count)},
+              {"id":"att-pdf","name":"doc.pdf","contentBytes":"\(Data("%PDF-1.4".utf8).base64EncodedString())","sha256":"\(TodoImagePreparer.sha256Hex(Data("%PDF-1.4".utf8)))","size":8}
+            ]
+          },
+          {
+            "id": "ms-task-2",
+            "attachments": [
+              {"id":"att-2","name":"second.png","contentBytes":"\(imgSecond.base64EncodedString())","sha256":"\(TodoImagePreparer.sha256Hex(imgSecond))","size":\(imgSecond.count)},
+              {"id":"att-3","name":"third.png","contentBytes":"\(imgThird.base64EncodedString())","sha256":"\(TodoImagePreparer.sha256Hex(imgThird))","size":\(imgThird.count)}
+            ]
+          }
+        ]
+      }]
+    }
+    """
+
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let backupURL = directory.appending(path: "backup.json")
+    try Data(backupJSON.utf8).write(to: backupURL)
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }
+
+    actor MockMigrateServer {
+      let task1ID: UUID
+      let task2ID: UUID
+      let dupPrepared: TodoPreparedImage
+      let preparedFirst: TodoPreparedImage
+      var presignCount = 0
+      var committedVersion = 1
+      var lastUploadedSize: Int64 = 0
+
+      init(task1ID: UUID, task2ID: UUID, dupPrepared: TodoPreparedImage, preparedFirst: TodoPreparedImage) {
+        self.task1ID = task1ID
+        self.task2ID = task2ID
+        self.dupPrepared = dupPrepared
+        self.preparedFirst = preparedFirst
+      }
+
+      func handle(_ request: URLRequest) throws -> (Data, URLResponse) {
+        let headers = ["Content-Type": "application/json", "Yunle-Todo-Subject": "user-mig"]
+        let url = request.url!
+        if url.host == "todo-attachments.yunle.fun", request.httpMethod == "PUT" {
+          lastUploadedSize = Int64(request.httpBody?.count ?? 0)
+          return (Data(), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+
+        let path = url.path
+        if request.httpMethod == "GET", path == "/v1/todos/sync" {
+          let cursorParam = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "cursor" })?.value ?? "0"
+          let recordsJSON: String
+          if cursorParam == "0" {
+            let dupJSON = """
+            {"id":"att_existing_dup","name":"dup.png","contentType":"image/png","size":\(dupPrepared.size),"sha256":"\(dupPrepared.sha256)","width":\(dupPrepared.width),"height":\(dupPrepared.height)}
+            """
+            recordsJSON = """
+            [
+              {"id":"\(task1ID.uuidString.lowercased())","kind":"task","version":1,"deletedAt":null,"value":{"title":"Task 1","status":"notStarted","importance":"normal","attachments":[\(dupJSON)]}},
+              {"id":"\(task2ID.uuidString.lowercased())","kind":"task","version":1,"deletedAt":null,"value":{"title":"Task 2","status":"notStarted","importance":"normal"}}
+            ]
+            """
+          } else {
+            recordsJSON = "[]"
+          }
+          return (Data(#"{"records":\#(recordsJSON),"cursor":"1","hasMore":false}"#.utf8),
+                  HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+
+        if request.httpMethod == "GET", path == "/v1/todos/attachments/quota" {
+          let isOver = presignCount >= 2
+          let quota: Int64 = 100
+          let used: Int64 = isOver ? 120 : lastUploadedSize
+          let json = """
+          {"quotaBytes":\(quota),"usedBytes":\(used),"reservedBytes":0,"availableBytes":\(max(0, quota - used)),"isOverQuota":\(isOver),"membershipActive":false}
+          """
+          return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+
+        if request.httpMethod == "POST", path.hasSuffix("/attachments/presign") {
+          presignCount += 1
+          if presignCount == 2 {
+            let err = #"{"error":"quota_exceeded","message":"full"}"#
+            return (Data(err.utf8), HTTPURLResponse(url: url, statusCode: 402, httpVersion: nil, headerFields: headers)!)
+          }
+          let expiresAt = TodoDateCoding.isoString(from: Date().addingTimeInterval(300))
+          let json = """
+          {"attachmentId":"att_mig_1","uploadUrl":"https://todo-attachments.yunle.fun/todo/u/att_mig_1.png","method":"PUT","headers":{"Content-Type":"image/png","Content-Length":"\(preparedFirst.size)"},"expiresAt":"\(expiresAt)"}
+          """
+          return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+
+        if request.httpMethod == "POST", path.hasSuffix("/commit") {
+          committedVersion += 1
+          let att1 = """
+          {"id":"att_existing_dup","name":"dup.png","contentType":"image/png","size":\(dupPrepared.size),"sha256":"\(dupPrepared.sha256)","width":\(dupPrepared.width),"height":\(dupPrepared.height)}
+          """
+          let att2 = """
+          {"id":"att_mig_1","name":"first.png","contentType":"image/png","size":\(preparedFirst.size),"sha256":"\(preparedFirst.sha256)","width":\(preparedFirst.width),"height":\(preparedFirst.height)}
+          """
+          let json = """
+          {"attachment":\(att2),"record":{"id":"\(task1ID.uuidString.lowercased())","kind":"task","version":\(committedVersion),"deletedAt":null,"value":{"title":"Task 1","status":"notStarted","importance":"normal","attachments":[\(att1),\(att2)]}}}
+          """
+          return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+
+        throw URLError(.badURL)
+      }
+    }
+
+    let vault = Vault()
+    vault.stored = YunleAccount(
+      uid: "user-mig",
+      label: "mig-user",
+      access: "access-token-mig-123456",
+      refresh: "refresh-token-mig-123456",
+      expires: .now.addingTimeInterval(3600),
+      issuer: YunleTodoOAuth.issuer,
+      clientID: YunleTodoOAuth.clientID
+    )
+    let server = MockMigrateServer(task1ID: task1ID, task2ID: task2ID, dupPrepared: dupPrepared, preparedFirst: preparedFirst)
+    let client = YunleTodoClient(transport: { try await server.handle($0) })
+    let store = YunleTodoStore(
+      defaults: defaults,
+      vault: vault,
+      client: client,
+      pendingDirectory: directory.appending(path: "pending"),
+      cacheDirectory: directory.appending(path: "cache"),
+      attachmentsDirectory: directory.appending(path: "attachments"),
+      attachmentKeyStorage: MemoryTodoAttachmentKeyStorage(),
+      reminders: TodoReminderScheduler(enabled: false)
+    )
+
+    let synced = await store.sync()
+    XCTAssertTrue(synced)
+    await store.linkMigrationBackup(backupURL)
+    XCTAssertEqual(store.pendingMigrationImageCount, 3)
+
+    let summary = await store.migrateLocalAttachmentsToCloud()
+    XCTAssertEqual(summary, TodoMigrationUploadSummary(uploaded: 1, skippedDuplicates: 1, failed: 1, stoppedDueToQuota: true))
+    let totalPresigns = await server.presignCount
+    XCTAssertEqual(totalPresigns, 2)
+    XCTAssertEqual(store.attachmentQuota?.isOverQuota, true)
+    XCTAssertTrue(store.migrationUploadBannerIsError)
+    XCTAssertNotNil(store.migrationUploadBannerMessage)
+  }
+
+  @MainActor
+  func testAttachmentQuotaInvalidatesInFlightStaleGetAfterMutation() async throws {
+    final class Vault: YunleAccountStorage {
+      var stored: YunleAccount?
+      func load() throws -> YunleAccount? { stored }
+      func save(_ account: YunleAccount) throws { stored = account }
+      func remove() throws { stored = nil }
+    }
+
+    actor HeldQuotaServer {
+      let taskID: UUID
+      let pngData: Data
+      let pngSHA: String
+      var quotaGetCount = 0
+      var usedBytes: Int64 = 1024
+      private var firstQuotaStartedContinuation: CheckedContinuation<Void, Never>?
+      private var releaseFirstQuotaContinuation: CheckedContinuation<Void, Never>?
+      private var secondQuotaStartedContinuation: CheckedContinuation<Void, Never>?
+      private var releaseSecondQuotaContinuation: CheckedContinuation<Void, Never>?
+
+      init(taskID: UUID, pngData: Data, pngSHA: String) {
+        self.taskID = taskID
+        self.pngData = pngData
+        self.pngSHA = pngSHA
+      }
+
+      func waitForFirstQuotaStart() async {
+        if quotaGetCount >= 1 { return }
+        await withCheckedContinuation { continuation in
+          firstQuotaStartedContinuation = continuation
+        }
+      }
+
+      func releaseFirstQuota() {
+        releaseFirstQuotaContinuation?.resume()
+        releaseFirstQuotaContinuation = nil
+      }
+
+      func waitForSecondQuotaStart() async {
+        if quotaGetCount >= 2 { return }
+        await withCheckedContinuation { continuation in
+          secondQuotaStartedContinuation = continuation
+        }
+      }
+
+      func releaseSecondQuota() {
+        releaseSecondQuotaContinuation?.resume()
+        releaseSecondQuotaContinuation = nil
+      }
+
+      func handle(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        let headers = ["Content-Type": "application/json", "Yunle-Todo-Subject": "user-held-quota"]
+        let url = request.url!
+        if url.host == "yunlefun-todo-prod-1325586649.cos.ap-guangzhou.myqcloud.com",
+           request.httpMethod == "PUT" {
+          return (Data(), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let path = url.path
+        if request.httpMethod == "GET", path == "/v1/todos/sync" {
+          let cursor = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "cursor" })?.value ?? "0"
+          let recordsJSON = cursor == "0"
+            ? #"[{"id":"\#(taskID.uuidString.lowercased())","kind":"task","version":1,"deletedAt":null,"value":{"title":"Held Quota","status":"notStarted","importance":"normal"}}]"#
+            : "[]"
+          return (Data(#"{"records":\#(recordsJSON),"cursor":"1","hasMore":false}"#.utf8),
+                  HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+        if request.httpMethod == "GET", path == "/v1/todos/attachments/quota" {
+          quotaGetCount += 1
+          let currentIndex = quotaGetCount
+          if currentIndex == 1 {
+            firstQuotaStartedContinuation?.resume()
+            firstQuotaStartedContinuation = nil
+            await withCheckedContinuation { continuation in
+              releaseFirstQuotaContinuation = continuation
+            }
+            let staleJSON = #"{"quotaBytes":104857600,"usedBytes":1024,"reservedBytes":0,"availableBytes":104856576,"isOverQuota":false,"membershipActive":false}"#
+            return (Data(staleJSON.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+          }
+          if currentIndex == 2 {
+            secondQuotaStartedContinuation?.resume()
+            secondQuotaStartedContinuation = nil
+            await withCheckedContinuation { continuation in
+              releaseSecondQuotaContinuation = continuation
+            }
+          }
+          let avail = max(Int64(0), 104_857_600 - usedBytes)
+          let freshJSON = #"{"quotaBytes":104857600,"usedBytes":\#(usedBytes),"reservedBytes":0,"availableBytes":\#(avail),"isOverQuota":false,"membershipActive":false}"#
+          return (Data(freshJSON.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+        if request.httpMethod == "POST", path.hasSuffix("/attachments/presign") {
+          let expiresAt = TodoDateCoding.isoString(from: Date().addingTimeInterval(300))
+          let json = #"{"attachmentId":"att_held_1","uploadUrl":"https://yunlefun-todo-prod-1325586649.cos.ap-guangzhou.myqcloud.com/todo/u/att_held_1.png","method":"PUT","headers":{"Content-Type":"image/png","Content-Length":"\#(pngData.count)"},"expiresAt":"\#(expiresAt)"}"#
+          return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+        if request.httpMethod == "POST", path.hasSuffix("/commit") {
+          usedBytes += Int64(pngData.count)
+          let att = #"{"id":"att_held_1","name":"held.png","contentType":"image/png","size":\#(pngData.count),"sha256":"\#(pngSHA)","width":6,"height":6}"#
+          let json = #"{"attachment":\#(att),"record":{"id":"\#(taskID.uuidString.lowercased())","kind":"task","version":2,"deletedAt":null,"value":{"title":"Held Quota","status":"notStarted","importance":"normal","attachments":[\#(att)]}}}"#
+          return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+        throw URLError(.badURL)
+      }
+    }
+
+    let taskID = UUID()
+    let pngData = makeSolidPNG(width: 6, height: 6)
+    let pngSHA = TodoImagePreparer.sha256Hex(pngData)
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }
+
+    let vault = Vault()
+    vault.stored = YunleAccount(
+      uid: "user-held-quota",
+      label: "held-quota",
+      access: "access-token-held-quota-123",
+      refresh: "refresh-token-held-quota-123",
+      expires: .now.addingTimeInterval(3600),
+      issuer: YunleTodoOAuth.issuer,
+      clientID: YunleTodoOAuth.clientID
+    )
+    let server = HeldQuotaServer(taskID: taskID, pngData: pngData, pngSHA: pngSHA)
+    let client = YunleTodoClient(transport: { try await server.handle($0) })
+    let store = YunleTodoStore(
+      defaults: defaults,
+      vault: vault,
+      client: client,
+      pendingDirectory: directory.appending(path: "pending"),
+      cacheDirectory: directory.appending(path: "cache"),
+      attachmentsDirectory: directory.appending(path: "attachments"),
+      attachmentKeyStorage: MemoryTodoAttachmentKeyStorage(),
+      reminders: TodoReminderScheduler(enabled: false)
+    )
+    let synced = await store.sync()
+    XCTAssertTrue(synced)
+
+    let staleRefresh = Task { @MainActor in
+      await store.refreshAttachmentQuota()
+    }
+    await server.waitForFirstQuotaStart()
+
+    let prepared = try TodoImagePreparer.prepare(data: pngData, suggestedFilename: "held.png", utTypeHint: .png)
+    await store.uploadPreparedImages([prepared], to: taskID)
+
+    await server.releaseFirstQuota()
+    await server.waitForSecondQuotaStart()
+    // Stale pre-mutation GET #1 must NEVER be published even transiently before GET #2 resolves.
+    XCTAssertNil(store.attachmentQuota)
+
+    await server.releaseSecondQuota()
+    await staleRefresh.value
+
+    let expectedUsed = 1024 + Int64(pngData.count)
+    let deadline = Date().addingTimeInterval(2.0)
+    while Date() < deadline && store.attachmentQuota?.usedBytes != expectedUsed {
+      await Task.yield()
+    }
+    let gets = await server.quotaGetCount
+    XCTAssertGreaterThanOrEqual(gets, 2)
+    XCTAssertEqual(store.attachmentQuota?.usedBytes, expectedUsed)
+  }
+
+  @MainActor
+  func testExpiredReservationRegeneratesMutationIDOnRetry() async throws {
+    final class Vault: YunleAccountStorage {
+      var stored: YunleAccount?
+      func load() throws -> YunleAccount? { stored }
+      func save(_ account: YunleAccount) throws { stored = account }
+      func remove() throws { stored = nil }
+    }
+
+    actor ExpiredServer {
+      let taskID: UUID
+      let pngData: Data
+      let pngSHA: String
+      var presignMutationIDs: [String] = []
+      var commitAttempts = 0
+
+      init(taskID: UUID, pngData: Data, pngSHA: String) {
+        self.taskID = taskID
+        self.pngData = pngData
+        self.pngSHA = pngSHA
+      }
+
+      func handle(_ request: URLRequest) throws -> (Data, URLResponse) {
+        let headers = ["Content-Type": "application/json", "Yunle-Todo-Subject": "user-exp"]
+        let url = request.url!
+        if url.host == "yunlefun-todo-prod-1325586649.cos.ap-guangzhou.myqcloud.com",
+           request.httpMethod == "PUT" {
+          return (Data(), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let path = url.path
+        if request.httpMethod == "GET", path == "/v1/todos/sync" {
+          let cursor = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "cursor" })?.value ?? "0"
+          let recordsJSON = cursor == "0"
+            ? #"[{"id":"\#(taskID.uuidString.lowercased())","kind":"task","version":1,"deletedAt":null,"value":{"title":"Exp Task","status":"notStarted","importance":"normal"}}]"#
+            : "[]"
+          return (Data(#"{"records":\#(recordsJSON),"cursor":"1","hasMore":false}"#.utf8),
+                  HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+        if request.httpMethod == "GET", path == "/v1/todos/attachments/quota" {
+          let json = #"{"quotaBytes":104857600,"usedBytes":0,"reservedBytes":0,"availableBytes":104857600,"isOverQuota":false,"membershipActive":false}"#
+          return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+        if request.httpMethod == "POST", path.hasSuffix("/attachments/presign") {
+          let bodyObj = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]) ?? [:]
+          if let mid = bodyObj["mutationId"] as? String {
+            presignMutationIDs.append(mid)
+          }
+          if presignMutationIDs.count == 2 {
+            let err = #"{"error":"reservation_expired","message":"expired presign"}"#
+            return (Data(err.utf8), HTTPURLResponse(url: url, statusCode: 409, httpVersion: nil, headerFields: headers)!)
+          }
+          let attId = "att_exp_\(presignMutationIDs.count)"
+          let expiresAt = TodoDateCoding.isoString(from: Date().addingTimeInterval(300))
+          let json = #"{"attachmentId":"\#(attId)","uploadUrl":"https://yunlefun-todo-prod-1325586649.cos.ap-guangzhou.myqcloud.com/staging/u/\#(attId).png","method":"PUT","headers":{"Content-Type":"image/png","Content-Length":"\#(pngData.count)","x-cos-acl":"private"},"expiresAt":"\#(expiresAt)"}"#
+          return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+        if request.httpMethod == "POST", path.hasSuffix("/commit") {
+          commitAttempts += 1
+          if commitAttempts == 1 {
+            let err = #"{"error":"reservation_expired","message":"expired commit"}"#
+            return (Data(err.utf8), HTTPURLResponse(url: url, statusCode: 409, httpVersion: nil, headerFields: headers)!)
+          }
+          let attId = "att_exp_\(presignMutationIDs.count)"
+          let att = #"{"id":"\#(attId)","name":"exp.png","contentType":"image/png","size":\#(pngData.count),"sha256":"\#(pngSHA)","width":4,"height":4}"#
+          let json = #"{"attachment":\#(att),"record":{"id":"\#(taskID.uuidString.lowercased())","kind":"task","version":2,"deletedAt":null,"value":{"title":"Exp Task","status":"notStarted","importance":"normal","attachments":[\#(att)]}}}"#
+          return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+        throw URLError(.badURL)
+      }
+    }
+
+    let taskID = UUID()
+    let pngData = makeSolidPNG(width: 4, height: 4)
+    let pngSHA = TodoImagePreparer.sha256Hex(pngData)
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }
+
+    let vault = Vault()
+    vault.stored = YunleAccount(
+      uid: "user-exp",
+      label: "exp-user",
+      access: "access-token-exp-12345",
+      refresh: "refresh-token-exp-12345",
+      expires: .now.addingTimeInterval(3600),
+      issuer: YunleTodoOAuth.issuer,
+      clientID: YunleTodoOAuth.clientID
+    )
+    let server = ExpiredServer(taskID: taskID, pngData: pngData, pngSHA: pngSHA)
+    let client = YunleTodoClient(transport: { try await server.handle($0) })
+    let store = YunleTodoStore(
+      defaults: defaults,
+      vault: vault,
+      client: client,
+      pendingDirectory: directory.appending(path: "pending"),
+      cacheDirectory: directory.appending(path: "cache"),
+      attachmentsDirectory: directory.appending(path: "attachments"),
+      attachmentKeyStorage: MemoryTodoAttachmentKeyStorage(),
+      reminders: TodoReminderScheduler(enabled: false)
+    )
+    let synced = await store.sync()
+    XCTAssertTrue(synced)
+
+    let prepared = try TodoImagePreparer.prepare(data: pngData, suggestedFilename: "exp.png", utTypeHint: .png)
+    await store.uploadPreparedImages([prepared], to: taskID)
+    guard let firstFailedID = store.attachmentUploads[taskID]?.first?.id else {
+      return XCTFail("Expected failed upload card after 409 reservation_expired on commit")
+    }
+    await store.retryAttachmentUpload(firstFailedID, taskID: taskID)
+    guard let secondFailedID = store.attachmentUploads[taskID]?.first?.id else {
+      return XCTFail("Expected failed upload card after 409 reservation_expired on presign")
+    }
+    await store.retryAttachmentUpload(secondFailedID, taskID: taskID)
+
+    let presignedIDs = await server.presignMutationIDs
+    XCTAssertEqual(presignedIDs.count, 3)
+    XCTAssertEqual(Set(presignedIDs).count, 3)
+    XCTAssertEqual(store.records[taskID]?.cloudAttachments.count, 1)
+  }
+
+  @MainActor
+  func testMigrationBannerDoesNotLeakAcrossAccountSwitch() async throws {
+    final class Vault: YunleAccountStorage {
+      var stored: YunleAccount?
+      func load() throws -> YunleAccount? { stored }
+      func save(_ account: YunleAccount) throws { stored = account }
+      func remove() throws { stored = nil }
+    }
+
+    func migratedUUID(listID: String, taskID: String) throws -> UUID {
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = .withoutEscapingSlashes
+      var bytes = Array(SHA256.hash(data: try encoder.encode(["yunlefun/microsoft-todo-backup", "task", listID, taskID])).prefix(16))
+      bytes[6] = (bytes[6] & 0x0f) | 0x80
+      bytes[8] = (bytes[8] & 0x0f) | 0xa0
+      return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                         bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
+    }
+
+    let taskID = try migratedUUID(listID: "ms-switch-list", taskID: "ms-switch-task")
+    let img = makeSolidPNG(width: 5, height: 5)
+    let prepared = try TodoImagePreparer.prepare(data: img, suggestedFilename: "switch.png", utTypeHint: .png)
+
+    let backupJSON = """
+    {"version":1,"format":"yunlefun/microsoft-todo-backup","lists":[{"id":"ms-switch-list","tasks":[{"id":"ms-switch-task","attachments":[{"id":"att-s1","name":"switch.png","contentBytes":"\(img.base64EncodedString())","sha256":"\(TodoImagePreparer.sha256Hex(img))","size":\(img.count)}]}]}]}
+    """
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let backupURL = directory.appending(path: "backup-switch.json")
+    try Data(backupJSON.utf8).write(to: backupURL)
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }
+
+    actor GatedSwitchServer {
+      let taskID: UUID
+      let prepared: TodoPreparedImage
+      private var quotaCalls = 0
+      private var quotaHoldStarted = false
+      private var startedContinuation: CheckedContinuation<Void, Never>?
+      private var releaseContinuation: CheckedContinuation<Void, Never>?
+
+      init(taskID: UUID, prepared: TodoPreparedImage) {
+        self.taskID = taskID
+        self.prepared = prepared
+      }
+
+      func waitForQuotaHold() async {
+        if quotaHoldStarted { return }
+        await withCheckedContinuation { continuation in
+          startedContinuation = continuation
+        }
+      }
+
+      func releaseQuotaHold() {
+        releaseContinuation?.resume()
+        releaseContinuation = nil
+      }
+
+      func handle(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        let headers = ["Content-Type": "application/json", "Yunle-Todo-Subject": "user-mig-1"]
+        let url = request.url!
+        if url.host == "todo-attachments.yunle.fun", request.httpMethod == "PUT" {
+          return (Data(), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let path = url.path
+        if request.httpMethod == "GET", path == "/v1/todos/sync" {
+          let cursor = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "cursor" })?.value ?? "0"
+          let recordsJSON = cursor == "0"
+            ? #"[{"id":"\#(taskID.uuidString.lowercased())","kind":"task","version":1,"deletedAt":null,"value":{"title":"Switch Task","status":"notStarted","importance":"normal"}}]"#
+            : "[]"
+          return (Data(#"{"records":\#(recordsJSON),"cursor":"1","hasMore":false}"#.utf8),
+                  HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+        if request.httpMethod == "POST", path.hasSuffix("/attachments/presign") {
+          let expiresAt = TodoDateCoding.isoString(from: Date().addingTimeInterval(300))
+          let json = #"{"attachmentId":"att_switch_1","uploadUrl":"https://todo-attachments.yunle.fun/todo/u/att_switch_1.png","method":"PUT","headers":{"Content-Type":"image/png","Content-Length":"\#(prepared.size)"},"expiresAt":"\#(expiresAt)"}"#
+          return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+        if request.httpMethod == "POST", path.hasSuffix("/commit") {
+          let att = #"{"id":"att_switch_1","name":"switch.png","contentType":"image/png","size":\#(prepared.size),"sha256":"\#(prepared.sha256)","width":\#(prepared.width),"height":\#(prepared.height)}"#
+          let json = #"{"attachment":\#(att),"record":{"id":"\#(taskID.uuidString.lowercased())","kind":"task","version":2,"deletedAt":null,"value":{"title":"Switch Task","status":"notStarted","importance":"normal","attachments":[\#(att)]}}}"#
+          return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+        if request.httpMethod == "GET", path == "/v1/todos/attachments/quota" {
+          quotaCalls += 1
+          if quotaCalls == 1 {
+            quotaHoldStarted = true
+            startedContinuation?.resume()
+            startedContinuation = nil
+            await withCheckedContinuation { continuation in
+              releaseContinuation = continuation
+            }
+          }
+          let json = #"{"quotaBytes":104857600,"usedBytes":\#(prepared.size),"reservedBytes":0,"availableBytes":\#(104_857_600 - prepared.size),"isOverQuota":false,"membershipActive":false}"#
+          return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+        throw URLError(.badURL)
+      }
+    }
+
+    let vault = Vault()
+    vault.stored = YunleAccount(
+      uid: "user-mig-1",
+      label: "mig-1",
+      access: "access-token-mig1-12345",
+      refresh: "refresh-token-mig1-12345",
+      expires: .now.addingTimeInterval(3600),
+      issuer: YunleTodoOAuth.issuer,
+      clientID: YunleTodoOAuth.clientID
+    )
+    let server = GatedSwitchServer(taskID: taskID, prepared: prepared)
+    let client = YunleTodoClient(transport: { try await server.handle($0) })
+    let store = YunleTodoStore(
+      defaults: defaults,
+      vault: vault,
+      client: client,
+      pendingDirectory: directory.appending(path: "pending"),
+      cacheDirectory: directory.appending(path: "cache"),
+      attachmentsDirectory: directory.appending(path: "attachments"),
+      attachmentKeyStorage: MemoryTodoAttachmentKeyStorage(),
+      reminders: TodoReminderScheduler(enabled: false)
+    )
+    let synced = await store.sync()
+    XCTAssertTrue(synced)
+    await store.linkMigrationBackup(backupURL)
+
+    let migrationTask = Task { @MainActor in
+      await store.migrateLocalAttachmentsToCloud()
+    }
+    await server.waitForQuotaHold()
+
+    let nextAccount = YunleAccount(
+      uid: "user-mig-2",
+      label: "mig-2",
+      access: "access-token-mig2-12345",
+      refresh: "refresh-token-mig2-12345",
+      expires: .now.addingTimeInterval(3600),
+      issuer: YunleTodoOAuth.issuer,
+      clientID: YunleTodoOAuth.clientID
+    )
+    store.setAccount(nextAccount, clearNotifications: true)
+    await server.releaseQuotaHold()
+    _ = await migrationTask.value
+
+    XCTAssertEqual(store.currentAccountUID, "user-mig-2")
+    XCTAssertNil(store.migrationUploadBanner)
+    XCTAssertNil(store.migrationUploadBannerMessage)
+  }
+
   private func makeSolidPNG(width: Int, height: Int) -> Data {
     let rep = NSBitmapImageRep(
       bitmapDataPlanes: nil,

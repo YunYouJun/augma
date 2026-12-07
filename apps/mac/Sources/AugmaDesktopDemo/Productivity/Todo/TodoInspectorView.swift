@@ -908,6 +908,15 @@ struct TodoInspectorView: View {
         .accessibilityIdentifier("todo-inspector-add-image")
       }
 
+      if let quota = store.attachmentQuota, quota.isOverQuota || quota.availableBytes == 0 {
+        Label(
+          quota.isOverQuota ? "附件空间已超额，请删除旧附件后继续上传" : "附件空间已满，请删除旧附件后继续上传",
+          systemImage: "exclamationmark.triangle.fill"
+        )
+          .font(.caption)
+          .foregroundStyle(.orange)
+      }
+
       if imageItems.isEmpty && otherItems.isEmpty && uploads.isEmpty {
         HStack(spacing: 8) {
           Image(systemName: "photo.on.rectangle.angled")

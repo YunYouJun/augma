@@ -427,6 +427,25 @@ struct TodoListView: View {
       .background((store.microsoftBannerIsError ? Color.augmaCritical : Color.augmaAccent).opacity(0.08))
     }
 
+    if let migrationMessage = store.migrationUploadBannerMessage {
+      HStack(spacing: 8) {
+        Image(systemName: store.migrationUploadBannerIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+          .foregroundStyle(store.migrationUploadBannerIsError ? Color.augmaCritical : Color.augmaAccent)
+        Text(migrationMessage)
+          .font(.callout)
+          .foregroundStyle(store.migrationUploadBannerIsError ? Color.augmaCritical : .primary)
+          .textSelection(.enabled)
+        Spacer()
+        Button("关闭", systemImage: "xmark") { store.dismissMigrationUploadBanner() }
+          .labelStyle(.iconOnly)
+          .buttonStyle(.borderless)
+          .accessibilityLabel(String(appLocalized: "关闭提示"))
+      }
+      .padding(.horizontal, 16)
+      .padding(.vertical, 8)
+      .background((store.migrationUploadBannerIsError ? Color.augmaCritical : Color.augmaAccent).opacity(0.08))
+    }
+
     if scope == .planned {
       HStack(spacing: 8) {
         Picker("时间范围", selection: $plannedFilter) {
