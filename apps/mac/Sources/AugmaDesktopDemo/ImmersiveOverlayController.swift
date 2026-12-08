@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import QuartzCore
 import SwiftUI
 
 private class ImmersivePanel: NSPanel {
@@ -61,6 +62,7 @@ final class ImmersiveOverlayController: NSObject {
   private var localMouseMonitor: Any?
   private var mouseTrackingTimer: Timer?
   private let presentation = ImmersivePresentation()
+  private var clockTransitionRevision = 0
   private var dockObservation: AnyCancellable?
   private var menuBarShelfObservation: AnyCancellable?
   private var clockObservation: AnyCancellable?
@@ -198,6 +200,7 @@ final class ImmersiveOverlayController: NSObject {
 
   func hide(restoreFocus: Bool = true) {
     guard model.immersiveActive, model.immersiveVisible else { return }
+    clockTransitionRevision += 1
     model.immersiveVisible = false
     menuBarShelf.hideFromImmersive()
     commands.cancelVoice()
@@ -232,6 +235,7 @@ final class ImmersiveOverlayController: NSObject {
 
   func stop() {
     guard model.immersiveActive else { return }
+    clockTransitionRevision += 1
     presentation.cancel()
     menuBarShelf.hideFromImmersive()
     NotificationCenter.default.removeObserver(self, name: NSApplication.didChangeScreenParametersNotification, object: nil)
@@ -325,15 +329,61 @@ final class ImmersiveOverlayController: NSObject {
 
   private func updateClock(visible: Bool) {
     guard model.immersiveActive, let screen = presentationScreen else { return }
+    clockTransitionRevision += 1
+    let revision = clockTransitionRevision
+    let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
     if visible {
-      if chromePanels[.clock] == nil { makeChrome(.clock, screen: screen, content: ImmersiveClockView()) }
-    } else if let panel = chromePanels.removeValue(forKey: .clock) {
-      panel.contentView = nil
-      panel.close()
-    }
-    if model.immersiveVisible {
-      showChrome()
-      showMenuBarShelf()
+      if chromePanels[.clock] == nil {
+        makeChrome(.clock, screen: screen, content: ImmersiveClockView())
+        if model.immersiveVisible && !reduceMotion {
+          chromePanels[.clock]?.alphaValue = 0
+        }
+      }
+      if model.immersiveVisible {
+        showChrome()
+        if let clockPanel = chromePanels[.clock] {
+          if reduceMotion {
+            NSAnimationContext.runAnimationGroup { context in
+              context.duration = 0
+              clockPanel.animator().alphaValue = 1
+            }
+          } else {
+            NSAnimationContext.runAnimationGroup { context in
+              context.duration = MenuBarShelfLayout.clockTransitionDuration
+              context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+              clockPanel.animator().alphaValue = 1
+            }
+          }
+        }
+        menuBarShelf.showInImmersive(on: screen, clockVisible: true, animated: !reduceMotion, reduceMotion: reduceMotion)
+      }
+    } else {
+      if model.immersiveVisible {
+        menuBarShelf.showInImmersive(on: screen, clockVisible: false, animated: !reduceMotion, reduceMotion: reduceMotion)
+      }
+      if let panel = chromePanels[.clock] {
+        if !model.immersiveVisible || reduceMotion {
+          chromePanels.removeValue(forKey: .clock)
+          panel.contentView = nil
+          panel.close()
+        } else {
+          NSAnimationContext.runAnimationGroup { context in
+            context.duration = MenuBarShelfLayout.clockFadeOutDuration
+            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            panel.animator().alphaValue = 0
+          } completionHandler: { [weak self, weak panel] in
+            Task { @MainActor in
+              guard let self, let panel,
+                    self.clockTransitionRevision == revision,
+                    self.chromePanels[.clock] === panel else { return }
+              self.chromePanels.removeValue(forKey: .clock)
+              panel.contentView = nil
+              panel.close()
+            }
+          }
+        }
+      }
     }
   }
 

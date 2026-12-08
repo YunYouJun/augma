@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 
 private final class MenuBarShelfWindowPanel: NSPanel {
@@ -22,7 +23,10 @@ private final class MenuBarShelfWindowPanel: NSPanel {
 
 @MainActor
 final class MenuBarShelfPanel: NSObject {
+  typealias FrameAnimator = @MainActor (NSWindow, CGRect, TimeInterval) -> Void
+
   private weak var store: MenuBarShelfStore?
+  private let animateFrame: FrameAnimator
   private var panel: MenuBarShelfWindowPanel?
   private var outsideMonitor: Any?
   private var localMonitor: Any?
@@ -30,7 +34,24 @@ final class MenuBarShelfPanel: NSObject {
 
   var window: NSPanel? { panel }
 
-  init(store: MenuBarShelfStore) { self.store = store }
+  init(store: MenuBarShelfStore, animateFrame: FrameAnimator? = nil) {
+    self.store = store
+    self.animateFrame = animateFrame ?? Self.defaultAnimateFrame
+  }
+
+  private static func defaultAnimateFrame(_ window: NSWindow, target: CGRect, duration: TimeInterval) {
+    NSAnimationContext.runAnimationGroup { context in
+      context.duration = duration
+      context.allowsImplicitAnimation = duration > 0
+      if duration > 0 {
+        context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+      }
+      window.animator().setFrame(target, display: true)
+    }
+    if duration == 0 {
+      window.setFrame(target, display: true)
+    }
+  }
 
   func show(in immersiveScreen: NSScreen? = nil) {
     guard let store, let display = MenuBarShelfDisplay.current(),
@@ -73,10 +94,14 @@ final class MenuBarShelfPanel: NSObject {
     }
   }
 
-  func updateImmersiveFrame(on screen: NSScreen, clockVisible: Bool) {
-    guard immersive else { return }
-    panel?.setFrame(MenuBarShelfLayout.windowFrame(for:
-      MenuBarShelfLayout.immersiveFrame(in: screen.visibleFrame, clockVisible: clockVisible)), display: true)
+  func updateImmersiveFrame(on screen: NSScreen, clockVisible: Bool, animated: Bool = false,
+                            reduceMotion: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) {
+    guard immersive, let panel else { return }
+    let targetFrame = MenuBarShelfLayout.windowFrame(for:
+      MenuBarShelfLayout.immersiveFrame(in: screen.visibleFrame, clockVisible: clockVisible))
+    guard panel.frame != targetFrame else { return }
+    let duration = (animated && !reduceMotion) ? MenuBarShelfLayout.clockTransitionDuration : 0
+    animateFrame(panel, targetFrame, duration)
   }
 
   private func containsShelf(_ point: NSPoint) -> Bool {

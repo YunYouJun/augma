@@ -2,6 +2,8 @@ import Foundation
 
 enum MenuBarShelfLayout {
   static let immersiveHeight: CGFloat = 68
+  static let clockTransitionDuration: TimeInterval = 0.24
+  static let clockFadeOutDuration: TimeInterval = 0.16
   // Drawing space for Liquid Glass's adaptive shadow, outside the shelf's layout bounds.
   static let shadowOutset: CGFloat = 48
   static let compactInset: CGFloat = 6

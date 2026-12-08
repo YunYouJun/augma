@@ -39,7 +39,8 @@ final class MenuBarShelfStore: ObservableObject {
   private let currentDisplay: () -> MenuBarShelfDisplay?
   private let session: MenuBarShelfSession
   private let shortcut = MenuBarShelfShortcut()
-  private lazy var panel = MenuBarShelfPanel(store: self)
+  private let frameAnimator: MenuBarShelfPanel.FrameAnimator?
+  private lazy var panel = MenuBarShelfPanel(store: self, animateFrame: frameAnimator)
   private var started = false
   private var refreshTask: Task<Void, Never>?
   private var operationTask: Task<Void, Never>?
@@ -52,10 +53,12 @@ final class MenuBarShelfStore: ObservableObject {
 
   init(defaults: UserDefaults = .standard,
        client: any MenuBarShelfInteracting = MenuBarShelfClient(),
-       currentDisplay: @escaping () -> MenuBarShelfDisplay? = { MenuBarShelfDisplay.current() }) {
+       currentDisplay: @escaping () -> MenuBarShelfDisplay? = { MenuBarShelfDisplay.current() },
+       frameAnimator: MenuBarShelfPanel.FrameAnimator? = nil) {
     self.defaults = defaults
     self.client = client
     self.currentDisplay = currentDisplay
+    self.frameAnimator = frameAnimator
     session = MenuBarShelfSession(client: client, defaults: defaults)
     enabled = defaults.bool(forKey: Self.enabledKey)
     originalIcons = defaults.bool(forKey: Self.originalIconsKey)
@@ -131,7 +134,8 @@ final class MenuBarShelfStore: ObservableObject {
   var isPresentedInImmersive: Bool { immersiveScreen != nil && (isShowing || isBusy) }
   var immersiveWindow: NSPanel? { immersiveScreen != nil && isShowing ? panel.window : nil }
 
-  func showInImmersive(on screen: NSScreen, clockVisible: Bool = false) {
+  func showInImmersive(on screen: NSScreen, clockVisible: Bool = false, animated: Bool = false,
+                       reduceMotion: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) {
     guard enabled, currentDisplay() != nil else {
       hideFromImmersive()
       if isShowing { hide() }
@@ -141,7 +145,7 @@ final class MenuBarShelfStore: ObservableObject {
     immersiveScreen = screen
     immersiveClockVisible = clockVisible
     if isShowing && wasInImmersive {
-      panel.updateImmersiveFrame(on: screen, clockVisible: clockVisible)
+      panel.updateImmersiveFrame(on: screen, clockVisible: clockVisible, animated: animated, reduceMotion: reduceMotion)
       return
     }
     show()

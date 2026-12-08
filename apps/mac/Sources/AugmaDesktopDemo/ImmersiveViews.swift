@@ -90,6 +90,8 @@ struct ImmersiveCanvasView: View {
                    value: session.selection == .space)
         .animation(reduceMotion || isDragging || isResizing ? nil : .spring(response: 0.26, dampingFraction: 0.86),
                    value: spaceCanvas)
+        .animation(reduceMotion || isDragging || isResizing ? nil : .easeInOut(duration: MenuBarShelfLayout.clockTransitionDuration),
+                   value: available)
 
         ImmersiveAlignmentGuidesOverlay(
           available: available,
@@ -185,6 +187,8 @@ struct ImmersiveCanvasView: View {
                    value: panelVisible)
         .animation(reduceMotion || isDragging || isResizing ? nil : .spring(response: 0.26, dampingFraction: 0.86),
                    value: placement)
+        .animation(reduceMotion || isDragging || isResizing ? nil : .easeInOut(duration: MenuBarShelfLayout.clockTransitionDuration),
+                   value: available)
 
         ImmersiveSnapBarOverlay(
           layout: ImmersivePanelGeometry.snapBarLayout(in: available),

@@ -37,6 +37,59 @@ final class MenuBarShelfLayoutTests: XCTestCase {
     await store.shutdown()
   }
 
+  @MainActor
+  func testClockToggleAnimationRespectsReduceMotionAndNarrowScreens() async throws {
+    guard MenuBarShelfDisplay.current() != nil, let screen = NSScreen.screens.first else {
+      throw XCTSkip("An active notched display is required")
+    }
+    let suite = "augma.shelf.clock-animation.\(UUID())"
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(true, forKey: MenuBarShelfStore.enabledKey)
+
+    var recorded: [(frame: CGRect, duration: TimeInterval)] = []
+    let store = MenuBarShelfStore(defaults: defaults, frameAnimator: { window, target, duration in
+      recorded.append((target, duration))
+      window.setFrame(target, display: true)
+    })
+    store.showInImmersive(on: screen, clockVisible: false, animated: false, reduceMotion: false)
+    let window = try XCTUnwrap(store.immersiveWindow)
+    XCTAssertTrue(recorded.isEmpty)
+
+    store.showInImmersive(on: screen, clockVisible: true, animated: true, reduceMotion: false)
+    let expectedStacked = MenuBarShelfLayout.windowFrame(for:
+      MenuBarShelfLayout.immersiveFrame(in: screen.visibleFrame, clockVisible: true))
+    if screen.visibleFrame.width - 512 >= 320 {
+      XCTAssertEqual(recorded.count, 1)
+      XCTAssertEqual(recorded[0].duration, MenuBarShelfLayout.clockTransitionDuration, accuracy: 0.001)
+      XCTAssertEqual(recorded[0].frame, expectedStacked)
+      XCTAssertEqual(window.frame, expectedStacked)
+
+      store.showInImmersive(on: screen, clockVisible: false, animated: true, reduceMotion: false)
+      let expectedCompact = MenuBarShelfLayout.windowFrame(for:
+        MenuBarShelfLayout.immersiveFrame(in: screen.visibleFrame, clockVisible: false))
+      XCTAssertEqual(recorded.count, 2)
+      XCTAssertEqual(recorded[1].duration, MenuBarShelfLayout.clockTransitionDuration, accuracy: 0.001)
+      XCTAssertEqual(recorded[1].frame, expectedCompact)
+
+      store.showInImmersive(on: screen, clockVisible: true, animated: true, reduceMotion: true)
+      XCTAssertEqual(recorded.count, 3)
+      XCTAssertEqual(recorded[2].duration, 0)
+      XCTAssertEqual(recorded[2].frame, expectedStacked)
+    } else {
+      XCTAssertTrue(recorded.isEmpty)
+    }
+
+    let narrowScreen = CGRect(x: 0, y: 0, width: 640, height: 480)
+    XCTAssertEqual(
+      MenuBarShelfLayout.immersiveFrame(in: narrowScreen, clockVisible: false),
+      MenuBarShelfLayout.immersiveFrame(in: narrowScreen, clockVisible: true)
+    )
+
+    store.hideFromImmersive()
+    await store.shutdown()
+  }
+
   /// The active glass shadow is composed by WindowServer, so cacheDisplay alone cannot catch it.
   /// Opt in to real window capture with AUGMA_RENDER_SHELF_DIR=/tmp/augma-shelf-render.
   @MainActor
