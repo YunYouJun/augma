@@ -38,6 +38,24 @@ struct YunleTodoRecord: Codable, Equatable, Identifiable, Sendable {
   let version: Int
   let value: [String: TodoJSON]?
   let deletedAt: String?
+  let createdAt: String?
+  let updatedAt: String?
+
+  init(id: UUID,
+       kind: Kind,
+       version: Int,
+       value: [String: TodoJSON]?,
+       deletedAt: String?,
+       createdAt: String? = nil,
+       updatedAt: String? = nil) {
+    self.id = id
+    self.kind = kind
+    self.version = version
+    self.value = value
+    self.deletedAt = deletedAt
+    self.createdAt = createdAt
+    self.updatedAt = updatedAt
+  }
 
   var title: String { value?["title"]?.text ?? "" }
   var completed: Bool { value?["status"]?.text == "completed" }

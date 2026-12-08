@@ -142,7 +142,7 @@ enum TodoMigrationUploadBanner: Equatable {
 }
 
 private struct TodoCacheSnapshot: Codable, Sendable {
-  static let currentSchemaVersion = 1
+  static let currentSchemaVersion = 2
   let schemaVersion: Int
   let accountUID: String
   let cursor: String
@@ -152,6 +152,8 @@ private struct TodoCacheSnapshot: Codable, Sendable {
   let quarantinedNullValueTaskIDs: [UUID]?
   let quarantinedVersionByTask: [String: Int]?
   let quarantinedDisplayAttachmentsByTask: [String: [TodoCloudAttachment]]?
+  let syncOrderByID: [String: Int64]?
+  let inferredCreatedAtByID: [String: Date]?
 }
 
 private actor TodoCacheWriter {
@@ -230,6 +232,7 @@ final class YunleTodoStore: ObservableObject {
   @Published private(set) var microsoftBannerMessage: String?
   @Published private(set) var microsoftBannerIsError = false
   @Published private(set) var pendingMicrosoftBrowserConnect = false
+  @Published private(set) var lastMicrosoftImportedTaskID: UUID?
 
   /// Persistent default list ID for Quick Capture (`YunleCaptureControls`).
   @Published var selectedListID = "" {
@@ -272,6 +275,9 @@ final class YunleTodoStore: ObservableObject {
   private var showCompletedCache: [String: Bool] = [:]
   private var listOrder: [UUID] = []
   private var taskOrderCache: [String: [UUID]] = [:]
+  private var syncOrderByID: [UUID: Int64] = [:]
+  private var nextSyncOrder: Int64 = 0
+  private var inferredCreatedAtByID: [UUID: Date] = [:]
   private var account: YunleAccount?
   private var cursor = "0"
   private var revision = UUID()
@@ -592,6 +598,10 @@ final class YunleTodoStore: ObservableObject {
     microsoftBannerMessage = nil
     microsoftBannerIsError = false
     pendingMicrosoftBrowserConnect = false
+    lastMicrosoftImportedTaskID = nil
+    syncOrderByID = [:]
+    nextSyncOrder = 0
+    inferredCreatedAtByID = [:]
     quotaRefreshTask?.task.cancel()
     quotaRefreshTask = nil
     quotaGeneration &+= 1
@@ -712,7 +722,7 @@ final class YunleTodoStore: ObservableObject {
     let url = cacheFile(uid)
     guard let data = try? Data(contentsOf: url),
           let snapshot = try? JSONDecoder().decode(TodoCacheSnapshot.self, from: data),
-          snapshot.schemaVersion == TodoCacheSnapshot.currentSchemaVersion,
+          (snapshot.schemaVersion == 1 || snapshot.schemaVersion == TodoCacheSnapshot.currentSchemaVersion),
           snapshot.accountUID == uid,
           Int64(snapshot.cursor) != nil else {
       return
@@ -741,7 +751,28 @@ final class YunleTodoStore: ObservableObject {
         }
       }
     }
-    cursor = snapshot.cursor
+    if let savedSyncOrder = snapshot.syncOrderByID {
+      for (rawID, order) in savedSyncOrder {
+        if let id = UUID(uuidString: rawID),
+           serverRecords[id]?.deletedAt == nil {
+          syncOrderByID[id] = order
+        }
+      }
+      nextSyncOrder = syncOrderByID.values.max() ?? 0
+    }
+    if let savedInferredDates = snapshot.inferredCreatedAtByID {
+      for (rawID, date) in savedInferredDates {
+        if let id = UUID(uuidString: rawID),
+           let record = serverRecords[id],
+           record.kind == .task,
+           record.deletedAt == nil,
+           record.createdDate == nil {
+          inferredCreatedAtByID[id] = date
+        }
+      }
+    }
+    // Upgrade legacy v1 caches on next sync so we capture monotonic sync order and server timestamps once.
+    cursor = snapshot.schemaVersion < TodoCacheSnapshot.currentSchemaVersion ? "0" : snapshot.cursor
     hasLoadedCache = true
     rebuildEffectiveRecords()
   }
@@ -757,6 +788,21 @@ final class YunleTodoStore: ObservableObject {
     let encodedDisplay = quarantinedDisplayAttachmentsByTask.isEmpty
       ? nil
       : Dictionary(uniqueKeysWithValues: quarantinedDisplayAttachmentsByTask.map { ($0.key.uuidString.lowercased(), $0.value) })
+    let encodedSyncOrder = syncOrderByID.isEmpty
+      ? nil
+      : Dictionary(uniqueKeysWithValues: syncOrderByID.compactMap { id, order -> (String, Int64)? in
+        guard serverRecords[id]?.deletedAt == nil else { return nil }
+        return (id.uuidString.lowercased(), order)
+      })
+    let encodedInferredCreated = inferredCreatedAtByID.isEmpty
+      ? nil
+      : Dictionary(uniqueKeysWithValues: inferredCreatedAtByID.compactMap { id, date -> (String, Date)? in
+        guard let record = serverRecords[id],
+              record.kind == .task,
+              record.deletedAt == nil,
+              record.createdDate == nil else { return nil }
+        return (id.uuidString.lowercased(), date)
+      })
     let snapshot = TodoCacheSnapshot(
       schemaVersion: TodoCacheSnapshot.currentSchemaVersion,
       accountUID: uid,
@@ -766,7 +812,9 @@ final class YunleTodoStore: ObservableObject {
       quarantinedTaskIDs: quarantinedAttachmentTaskIDs.isEmpty ? nil : Array(quarantinedAttachmentTaskIDs),
       quarantinedNullValueTaskIDs: quarantinedNullValueTaskIDs.isEmpty ? nil : Array(quarantinedNullValueTaskIDs),
       quarantinedVersionByTask: encodedVersions,
-      quarantinedDisplayAttachmentsByTask: encodedDisplay
+      quarantinedDisplayAttachmentsByTask: encodedDisplay,
+      syncOrderByID: encodedSyncOrder,
+      inferredCreatedAtByID: encodedInferredCreated
     )
     return await cacheWriter.save(snapshot, to: cacheFile(uid), revision: rev)
   }
@@ -1496,6 +1544,34 @@ final class YunleTodoStore: ObservableObject {
     microsoftBannerIsError = false
   }
 
+  private func pickNewestImportedTaskID(excluding beforeTaskIDs: Set<UUID>) -> UUID? {
+    records.values
+      .filter { $0.kind == .task && $0.deletedAt == nil && !beforeTaskIDs.contains($0.id) }
+      .max { lhs, rhs in
+        let lDate = lhs.createdDate ?? inferredCreatedAtByID[lhs.id] ?? .distantPast
+        let rDate = rhs.createdDate ?? inferredCreatedAtByID[rhs.id] ?? .distantPast
+        if lDate != rDate { return lDate < rDate }
+        let lOrder = syncOrderByID[lhs.id] ?? -1
+        let rOrder = syncOrderByID[rhs.id] ?? -1
+        if lOrder != rOrder { return lOrder < rOrder }
+        return lhs.id.uuidString < rhs.id.uuidString
+      }?
+      .id
+  }
+
+  func focusLastMicrosoftImportedTask() {
+    guard let taskID = lastMicrosoftImportedTaskID,
+          let task = records[taskID],
+          task.kind == .task,
+          task.deletedAt == nil else {
+      dismissMicrosoftBanner()
+      return
+    }
+    pendingFocusScope = nil
+    pendingFocusTaskID = taskID
+    dismissMicrosoftBanner()
+  }
+
   func refreshMicrosoftStatus(force: Bool = false) async {
     restore()
     guard connected else {
@@ -1537,8 +1613,10 @@ final class YunleTodoStore: ObservableObject {
         if status.connected, hadPendingConnect || !previouslyConnected {
           self.pendingMicrosoftBrowserConnect = false
           if hadPendingConnect {
+            let beforeTaskIDs = Set(self.records.values.filter { $0.kind == .task && $0.deletedAt == nil }.map(\.id))
             let pulled = await self.sync()
             guard self.revision == expectedRevision else { return }
+            self.lastMicrosoftImportedTaskID = pulled ? self.pickNewestImportedTaskID(excluding: beforeTaskIDs) : nil
             self.microsoftBannerIsError = !pulled
             if !pulled {
               self.microsoftBannerMessage = String(appLocalized: "已完成微软账号绑定，但拉取最新待办失败，请点击同步重试。")
@@ -1578,6 +1656,7 @@ final class YunleTodoStore: ObservableObject {
     syncingMicrosoft = true
     microsoftBannerMessage = nil
     microsoftBannerIsError = false
+    lastMicrosoftImportedTaskID = nil
     defer {
       if revision == expectedRevision {
         syncingMicrosoft = false
@@ -1631,8 +1710,10 @@ final class YunleTodoStore: ObservableObject {
       microsoftLastStatusFetchAt = .now
       microsoftLastStatusRevision = expectedRevision
 
+      let beforeTaskIDs = Set(records.values.filter { $0.kind == .task && $0.deletedAt == nil }.map(\.id))
       let pulled = await sync()
       guard revision == expectedRevision else { return }
+      lastMicrosoftImportedTaskID = pulled ? pickNewestImportedTaskID(excluding: beforeTaskIDs) : nil
       if !pulled {
         microsoftBannerIsError = true
         if summary.newTasks > 0 {
@@ -1696,6 +1777,7 @@ final class YunleTodoStore: ObservableObject {
     syncingMicrosoft = true
     microsoftBannerMessage = nil
     microsoftBannerIsError = false
+    lastMicrosoftImportedTaskID = nil
     defer {
       if revision == expectedRevision {
         syncingMicrosoft = false
@@ -1715,6 +1797,7 @@ final class YunleTodoStore: ObservableObject {
     syncingMicrosoft = true
     microsoftBannerMessage = nil
     microsoftBannerIsError = false
+    lastMicrosoftImportedTaskID = nil
     defer {
       if revision == expectedRevision {
         syncingMicrosoft = false
@@ -1807,16 +1890,54 @@ final class YunleTodoStore: ObservableObject {
       let epochSnapshot = attachmentMutationEpochByTask
       do {
         var next = cursor
+        let startingFromZero = (next == "0")
+        var fullSyncOrder: [UUID: Int64] = [:]
+        var fullSyncCounter: Int64 = 0
+        let arrivalBatchTime = Date.now
         var page: YunleTodoPage
         repeat {
           page = try await authorized { try await client.page(next, access: $0.access, uid: $0.uid) }
           guard expected == revision else { return false }
           guard let previous = Int64(next), let incoming = Int64(page.cursor), incoming >= previous,
                 !page.hasMore || incoming > previous else { throw YunleTodoError(status: 502, code: nil) }
-          for record in page.records { mergeServerRecord(record) }
+          for record in page.records {
+            let wasLiveTask = (serverRecords[record.id]?.kind == .task && serverRecords[record.id]?.deletedAt == nil)
+            mergeServerRecord(record)
+            if startingFromZero {
+              if record.deletedAt == nil {
+                fullSyncCounter += 1
+                fullSyncOrder[record.id] = fullSyncCounter
+              } else {
+                fullSyncOrder.removeValue(forKey: record.id)
+              }
+            } else {
+              if record.deletedAt != nil {
+                syncOrderByID.removeValue(forKey: record.id)
+                inferredCreatedAtByID.removeValue(forKey: record.id)
+              } else {
+                if syncOrderByID[record.id] == nil {
+                  nextSyncOrder += 1
+                  syncOrderByID[record.id] = nextSyncOrder
+                }
+                if record.kind == .task && !wasLiveTask && record.createdDate == nil && inferredCreatedAtByID[record.id] == nil {
+                  inferredCreatedAtByID[record.id] = arrivalBatchTime
+                } else if record.createdDate != nil {
+                  inferredCreatedAtByID.removeValue(forKey: record.id)
+                }
+              }
+            }
+          }
           next = page.cursor
           cursor = next
         } while page.hasMore
+        if startingFromZero {
+          syncOrderByID = fullSyncOrder
+          nextSyncOrder = fullSyncCounter
+          inferredCreatedAtByID = inferredCreatedAtByID.filter { id, _ in
+            guard let record = serverRecords[id] else { return false }
+            return record.kind == .task && record.deletedAt == nil && record.createdDate == nil
+          }
+        }
         hasSynced = true
         lastSyncedAt = .now
         succeeded = true
@@ -5003,7 +5124,13 @@ final class YunleTodoStore: ObservableObject {
     let scoped = tasksForScope(scope, now: now)
     let pref = sortPreference(for: scope)
     let manualOrder = pref.field == .manualDefault ? manualTaskOrder(for: scope) : [:]
-    let sorted = TodoSortEngine.sort(scoped, by: pref, manualOrder: manualOrder)
+    let sorted = TodoSortEngine.sort(
+      scoped,
+      by: pref,
+      manualOrder: manualOrder,
+      fallbackCreatedDates: inferredCreatedAtByID,
+      syncOrder: syncOrderByID
+    )
     let cleanSearch = search.trimmingCharacters(in: .whitespacesAndNewlines)
 
     var open: [(YunleTodoRecord, String?)] = []

@@ -2052,3 +2052,4 @@
 "将迁移图片上传至云端（%lld）" = "Upload Migrated Images to Cloud (%lld)";
 "附件空间已超额，请删除旧附件后继续上传" = "Attachment storage quota exceeded. Remove old attachments to continue uploading.";
 "附件空间已满，请删除旧附件后继续上传" = "Attachment storage is full. Remove old attachments to continue uploading.";
+"查看新增" = "View New";

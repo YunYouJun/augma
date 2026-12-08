@@ -416,6 +416,10 @@ struct TodoListView: View {
           Button("重试") { Task { await store.syncMicrosoftTodo() } }
             .buttonStyle(.bordered)
             .controlSize(.small)
+        } else if store.lastMicrosoftImportedTaskID != nil {
+          Button("查看新增") { store.focusLastMicrosoftImportedTask() }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
         }
         Button("关闭", systemImage: "xmark") { store.dismissMicrosoftBanner() }
           .labelStyle(.iconOnly)
