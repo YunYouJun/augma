@@ -1542,6 +1542,7 @@ final class YunleTodoStore: ObservableObject {
   func dismissMicrosoftBanner() {
     microsoftBannerMessage = nil
     microsoftBannerIsError = false
+    lastMicrosoftImportedTaskID = nil
   }
 
   private func pickNewestImportedTaskID(excluding beforeTaskIDs: Set<UUID>) -> UUID? {
@@ -1616,7 +1617,9 @@ final class YunleTodoStore: ObservableObject {
             let beforeTaskIDs = Set(self.records.values.filter { $0.kind == .task && $0.deletedAt == nil }.map(\.id))
             let pulled = await self.sync()
             guard self.revision == expectedRevision else { return }
-            self.lastMicrosoftImportedTaskID = pulled ? self.pickNewestImportedTaskID(excluding: beforeTaskIDs) : nil
+            self.lastMicrosoftImportedTaskID = (pulled && (status.lastSyncSummary?.newTasks ?? 0) > 0)
+              ? self.pickNewestImportedTaskID(excluding: beforeTaskIDs)
+              : nil
             self.microsoftBannerIsError = !pulled
             if !pulled {
               self.microsoftBannerMessage = String(appLocalized: "已完成微软账号绑定，但拉取最新待办失败，请点击同步重试。")
@@ -1713,7 +1716,9 @@ final class YunleTodoStore: ObservableObject {
       let beforeTaskIDs = Set(records.values.filter { $0.kind == .task && $0.deletedAt == nil }.map(\.id))
       let pulled = await sync()
       guard revision == expectedRevision else { return }
-      lastMicrosoftImportedTaskID = pulled ? pickNewestImportedTaskID(excluding: beforeTaskIDs) : nil
+      lastMicrosoftImportedTaskID = (pulled && summary.newTasks > 0)
+        ? pickNewestImportedTaskID(excluding: beforeTaskIDs)
+        : nil
       if !pulled {
         microsoftBannerIsError = true
         if summary.newTasks > 0 {
