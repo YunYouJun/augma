@@ -67,6 +67,20 @@ final class NativeDemoModel: ObservableObject {
       self.performingAssistantAction = false
       return .init(message: String(appLocalized: "已打开 Augma Link 本地工具，按保留规则生成计划；执行前请核对并确认。"))
     }
+    assistant.snapshotProvider = { [weak self] sceneFilter in
+      guard let self else {
+        return AXWindowSnapshot(
+          capturedAt: Date.now.ISO8601Format(),
+          presentation: "main",
+          activeModule: nil,
+          activeScene: "main-window",
+          hudVisible: true,
+          visibleScenes: [],
+          elements: []
+        )
+      }
+      return AXWindowSnapshotBuilder.snapshot(for: self, sceneFilter: sceneFilter)
+    }
     device.onSuspend = { [weak self] in
       self?.space.cancelScan()
       self?.space.cancelRoute()

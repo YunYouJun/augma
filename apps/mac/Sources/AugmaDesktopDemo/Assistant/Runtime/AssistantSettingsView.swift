@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct AssistantSettingsView: View {
@@ -9,12 +10,14 @@ struct AssistantSettingsView: View {
   @AppStorage(AssistantRuntimeSettings.testedKey) private var tested = ""
   @ObservedObject private var runtime = NativeAssistantRuntime.shared
   @ObservedObject private var magpieConfiguration = AssistantMagpieConfiguration.shared
+  @ObservedObject private var externalMCP = ExternalAXMCPServer.shared
   @State private var configOptions: [AssistantConfigOption] = []
   @State private var feedback = ""
   @State private var busy = false
   @State private var task: Task<Void, Never>?
   @State private var owner = UUID()
   @State private var operation = UUID()
+  @State private var copiedMCPConfig = false
 
   private var backend: AssistantBackend { AssistantBackend(rawValue: selectedBackend) ?? AssistantRuntimeSettings.backend() }
   private var testedCurrent: Bool { tested == AssistantRuntimeSettings.fingerprint() }
@@ -110,6 +113,7 @@ struct AssistantSettingsView: View {
             if !feedback.isEmpty { Text(feedback).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
             if !runtime.status.isEmpty, runtime.status != feedback { Text(runtime.status).font(.caption).foregroundStyle(.secondary) }
           }
+          externalMCPSection
         }
         .formStyle(.grouped)
         .contentMargins(.horizontal, NativePageLayout.pagePadding, for: .scrollContent)
@@ -129,6 +133,57 @@ struct AssistantSettingsView: View {
     if busy {
       ProgressView().controlSize(.small)
       Button("取消") { cancel() }
+    }
+  }
+
+  private var externalMCPSection: some View {
+    Section("外部 Agent（本地 MCP）") {
+      Toggle("启用本地 AX MCP 服务", isOn: Binding(
+        get: { externalMCP.isRunning },
+        set: { next in
+          Task {
+            if next { try? await externalMCP.start() }
+            else { externalMCP.stop() }
+          }
+        }
+      ))
+      .accessibilityIdentifier("assistant-external-mcp-toggle")
+      Text("默认关闭。仅监听 127.0.0.1 并生成每会话随机令牌；只开放已复核的只读与 v1 安全 UI 动作，不包含清理、删除或文件选择器确认。")
+        .font(.caption).foregroundStyle(.secondary)
+      if externalMCP.isRunning, let endpointURL = externalMCP.endpointURL {
+        VStack(alignment: .leading, spacing: 4) {
+          Text(endpointURL)
+            .font(.caption.monospaced())
+            .textSelection(.enabled)
+          Text(String(format: String(appLocalized: "已开放 %lld 个工具"), Int64(externalMCP.exposedToolCount)))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          if let lastCallSummary = externalMCP.lastCallSummary {
+            Text(lastCallSummary)
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+          }
+        }
+        Button(copiedMCPConfig ? String(appLocalized: "已复制 MCP 配置") : String(appLocalized: "复制 MCP 配置"),
+               systemImage: copiedMCPConfig ? "checkmark" : "doc.on.doc") {
+          guard let config = externalMCP.clientConfigJSON() else { return }
+          NSPasteboard.general.clearContents()
+          NSPasteboard.general.setString(config, forType: .string)
+          copiedMCPConfig = true
+          Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.5))
+            copiedMCPConfig = false
+          }
+        }
+        .disabled(!externalMCP.isRunning)
+        .accessibilityIdentifier("assistant-external-mcp-copy-config")
+      }
+      if let error = externalMCP.lastError {
+        Text(error)
+          .font(.caption)
+          .foregroundStyle(.red)
+          .textSelection(.enabled)
+      }
     }
   }
 

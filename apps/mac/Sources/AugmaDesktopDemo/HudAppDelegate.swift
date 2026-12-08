@@ -87,6 +87,13 @@ final class HudAppDelegate: NSObject, NSApplicationDelegate {
   func applicationDidFinishLaunching(_ notification: Notification) {
     menuLocalization.start()
     menuBarShelf.start()
+    ExternalAXMCPServer.shared.activeModelProvider = { [weak self] in self?.sessions.current }
+    ExternalAXMCPServer.shared.openTodosHandler = { [weak self] in self?.captures.openDestination(.yunleTodo) }
+    ExternalAXMCPServer.shared.toggleLayoutHandler = {
+      let current = NativeWindowLayout(rawValue: UserDefaults.standard.string(forKey: NativeWindowLayout.storageKey) ?? "")
+        ?? .augma
+      UserDefaults.standard.set(current.toggled.rawValue, forKey: NativeWindowLayout.storageKey)
+    }
     Task { await plugins.load() }
     AssistantMagpieConfiguration.shared.start()
     NSApp.setActivationPolicy(.regular)
@@ -422,6 +429,7 @@ final class HudAppDelegate: NSObject, NSApplicationDelegate {
       let saved = notesSaved && projectsSaved && todosFlushed && applicationDistrict.saveError == nil
       if saved {
         await menuBarShelf.shutdown()
+        ExternalAXMCPServer.shared.stop()
         audio.shutdown()
         camera.shutdown()
         maps.cancelRequests()
@@ -446,7 +454,10 @@ final class HudAppDelegate: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: String(appLocalized: "返回保存"))
         alert.addButton(withTitle: String(appLocalized: "仍然退出"))
         let shouldQuit = alert.runModal() == .alertSecondButtonReturn
-        if shouldQuit { await menuBarShelf.shutdown() }
+        if shouldQuit {
+          await menuBarShelf.shutdown()
+          ExternalAXMCPServer.shared.stop()
+        }
         sender.reply(toApplicationShouldTerminate: shouldQuit)
       }
     }
@@ -459,6 +470,7 @@ final class HudAppDelegate: NSObject, NSApplicationDelegate {
   }
 
   func applicationWillTerminate(_ notification: Notification) {
+    ExternalAXMCPServer.shared.stop()
     for observer in todoObservers {
       NotificationCenter.default.removeObserver(observer)
       NSWorkspace.shared.notificationCenter.removeObserver(observer)

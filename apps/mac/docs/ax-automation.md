@@ -1,6 +1,6 @@
 # 无障碍（AX）自动化契约
 
-日期：2026-11-05。状态：首版契约与契约测试已实现，用于对外部 Agent 暴露 UI 动作之前的准备工作。本文是 `scripts/generate-ax-contract.mjs`、`apps/mac/docs/ax-contract.json` 与 `apps/mac/Tests/AugmaDesktopDemoTests/AXContractTests.swift` 的说明。
+日期：2026-12-08。状态：P1（最小暴露工具集 v1 复核）、P2（只读 `ax_snapshot`）、P3（`pnpm ax:check` 与 CI 门禁）与 P4（方案 A 按需启用的本地外部 MCP 适配器 `ExternalAXMCPServer`）均已实现并完成联调测试。本文是 `scripts/generate-ax-contract.mjs`、`apps/mac/docs/ax-contract.json`、[AXAutomationContract.swift](../Sources/AugmaDesktopDemo/Assistant/Runtime/AXAutomationContract.swift)、[ExternalAXMCPServer.swift](../Sources/AugmaDesktopDemo/Assistant/Runtime/ExternalAXMCPServer.swift) 与相关测试的说明。
 
 ## 这份契约解决什么
 
@@ -8,7 +8,7 @@
 
 首版把「源码里有哪些标识」收敛为契约，并明确每个标识的语义、可执行动作、读写属性、前置状态与幂等性。它是后续把 UI 动作暴露为 MCP 工具（方案 A）的前置条件：先有 interface，再暴露协议，避免写出第二份执行逻辑。
 
-**当前没有对外的 MCP server。** 现有 [NativeMCPBridge.swift](../Sources/AugmaDesktopDemo/Assistant/Runtime/NativeMCPBridge.swift) 是每会话临时的 loopback 桥，只向 DSH 内置助手提供 `system_summary`、`application_usage`、`open_panel` 三个受限工具；外部 Agent 的本地 MCP 仍是待办。本契约不新增任何端口、进程或写权限。
+**内置工具桥与按需外部 MCP 适配器共用同一套受限能力边界。** 现有 [NativeMCPBridge.swift](../Sources/AugmaDesktopDemo/Assistant/Runtime/NativeMCPBridge.swift) 是每会话临时的 loopback 桥，向 DSH 内置助手提供 `system_summary`、`application_usage`、`open_panel` 与只读 `ax_snapshot`；面向外部 Agent 的 [ExternalAXMCPServer.swift](../Sources/AugmaDesktopDemo/Assistant/Runtime/ExternalAXMCPServer.swift) 默认关闭，需用户在「设置 → AI 助手 → 外部 Agent（本地 MCP）」手动开启，仅绑定 `127.0.0.1` 并生成每会话随机 Bearer 令牌。
 
 ## 文件
 
@@ -68,7 +68,7 @@ swift test --package-path apps/mac --filter AXContractTests --disable-sandbox
 
 `--queue` 只用契约已声明的字段分档（`read` → low；清理场景、需确认或带破坏性动作词 → high；其余写动作 → medium），输出复核顺序与「最小暴露工具集内的第一批候选」。它是**分诊提示，不是安全结论**：high 表示「先复核」，不等于「可安全暴露」。
 
-暂未把生成器挂进 `pnpm check`：当前工作区有并行改动，先由 `swift test` 承担强制门禁；契约稳定后可在 `package.json` 增加一行 `ax:check`。
+已通过 `pnpm ax:check`（`node scripts/generate-ax-contract.mjs`）接入 `package.json` 的 `check:build` 与 `.github/workflows/ci.yml` 的 `mac` 任务，作为契约防漂移门禁。
 
 ## 验证边界（不要超额宣称）
 
@@ -78,17 +78,14 @@ swift test --package-path apps/mac --filter AXContractTests --disable-sandbox
 - 全局快捷键使用系统热键注册，不依赖辅助功能授权；不要用 AX 权限作为快捷键可用性的前提。
 - 契约只覆盖原生 macOS App。VitePress 站点与 AR 演示是标准 ARIA 语义，没有运行时 MCP / AX 自动化接口。
 
-## 与 MCP 方案 A 的衔接
+## 与 MCP 方案 A 的衔接（已实现）
 
-若后续要让外部 Codex / Claude 等通过 MCP 操作 Augma，应把本契约当作工具清单的来源，按「薄适配器」实现：
+[ExternalAXMCPServer.swift](../Sources/AugmaDesktopDemo/Assistant/Runtime/ExternalAXMCPServer.swift) 已基于本契约实现按需启用的薄适配器本地 MCP 服务：
 
-- `tools/list` 由 `reviewed: true` 且 `access` 允许的元素生成，输入 schema 来自 `pattern` 占位符与 `preconditions`；
-- `tools/call` 复用 [NativeToolScope](../Sources/AugmaDesktopDemo/Assistant/Runtime/NativeMCPBridge.swift) 的一窗口一任务 scope、取消同步撤销与 ACP 权限确认，不另写一份执行逻辑；
-- 继续沿用现有安全边界：仅 loopback、每会话令牌、只读工具标注、清理/文件/授权不由模型生成批准；
-- 不要把 `reviewed: false` 的推导条目自动暴露为写工具。
+- `tools/list` 固定提供只读 `ax_snapshot` 与 `ax_read`（后者支持对全部已声明条目（含 `reviewed: false`）执行只读定位与读取），其余写工具严格由 `reviewed: true`、位于 v1 场景白名单且通过 `AXExternalToolRegistry.v1SafeWriteKeys` 与破坏性关键词过滤的条目生成（共 28 个工具：2 个只读 + 26 个 v1 安全 UI 写动作）；
+- `tools/call` 共用 `LoopbackMCPServerHost`、每会话令牌与 `AXWindowSnapshotBuilder` 实时状态校验，直接派发到当前活跃窗口的 `NativeDemoModel` / `HudAppDelegate` 动作，不另写一份执行逻辑；
+- 安全边界：默认关闭、仅 loopback（`127.0.0.1`）、强制核验 `Host` 与无 `Origin`、清理/删除/文件选择器/连接测试与外部 MCP 自启停开关本身均不暴露；休眠或退出时自动停止并吊销会话令牌。
 
-在此之前，外部 Agent 仍不能连接 Augma 的 UI 动作；本契约提供的是稳定、可回归的接口定义，而不是已开放的远程控制面。
+## 后续范围
 
-## 后续待办
-
-复核 `reviewed: false` 条目、只读 `ax_snapshot` 原型、接入 `pnpm check`、以及方案 A 的薄适配器 MCP server 均**尚未实施**，完成条件、最小工具集与分批顺序记录在 [2026-11-05-ax-contract-followups.md](../../../docs/plans/2026-11-05-ax-contract-followups.md)。
+第一批最小暴露工具集 v1 中，仅 `project-add-craft-hub` 因依赖外部 Craft Hub 服务与实测数据而故意保持 `reviewed: false`（不纳入写工具）。其余非 v1 场景（如 `panel:cleanup`、`panel:todo`、`immersive` 等）后续若需扩展为外部工具，仍须先在真实 App 中逐条复核并纳入白名单。完成记录见 [2026-11-05-ax-contract-followups.md](../../../docs/plans/2026-11-05-ax-contract-followups.md)。

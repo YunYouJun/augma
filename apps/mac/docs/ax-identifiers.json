@@ -54,6 +54,16 @@
       "declaredVia": "accessibilityIdentifier"
     },
     {
+      "id": "assistant-external-mcp-copy-config",
+      "source": "AugmaDesktopDemo/Assistant/Runtime/AssistantSettingsView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
+      "id": "assistant-external-mcp-toggle",
+      "source": "AugmaDesktopDemo/Assistant/Runtime/AssistantSettingsView.swift",
+      "declaredVia": "accessibilityIdentifier"
+    },
+    {
       "id": "assistant-runtime-picker",
       "source": "AugmaDesktopDemo/Assistant/Runtime/AssistantSettingsView.swift",
       "declaredVia": "accessibilityIdentifier"

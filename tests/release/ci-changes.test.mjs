@@ -49,6 +49,7 @@ test('linted native config and helper scripts run both web lint and macOS checks
     classifyChanges([
       'apps/mac/Sources/AugmaDesktopDemo/Productivity/YunleTodoClient.swift',
       'script/verify-craft-hub.mjs',
+      'scripts/generate-ax-contract.mjs',
     ]),
     { web: true, mac: true, browsers: ['chromium', 'firefox', 'webkit'] },
   )

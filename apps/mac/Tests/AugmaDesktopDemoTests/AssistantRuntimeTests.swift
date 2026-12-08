@@ -173,7 +173,94 @@ final class NativeToolBoundaryTests: XCTestCase {
     scope.revoke()
     do { _ = try await scope.call(name: "open_panel", arguments: ["panel": .string("browser")]); XCTFail() } catch { }
     XCTAssertEqual(opened, 1)
-    XCTAssertEqual(Set(NativeToolScope.tools.map(\.name)), ["system_summary", "application_usage", "open_panel"])
+    XCTAssertEqual(Set(NativeToolScope.tools.map(\.name)), ["system_summary", "application_usage", "open_panel", "ax_snapshot"])
+  }
+
+  func testNativeBridgeExposesAndExecutesAXSnapshotWhenProvided() async throws {
+    let suite = "AugmaSnapshotBridge.\(UUID())"
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let model = NativeDemoModel(
+      preferences: NativePreferencesStore(defaults: defaults),
+      space: NativeSpaceStore(observeLifecycle: false)
+    )
+    model.selection = .space
+    model.space.selectScene(.city)
+
+    let scopeWithoutSnapshot = NativeToolScope()
+    scopeWithoutSnapshot.openPanel = { _ in .init(message: "Opened") }
+    let bridgeWithoutSnapshot = NativeMCPBridge(scope: scopeWithoutSnapshot)
+    let descWithout = try await bridgeWithoutSnapshot.start()
+    defer { bridgeWithoutSnapshot.stop() }
+    let urlWithout = try XCTUnwrap(URL(string: try XCTUnwrap(descWithout["url"].string)))
+    let bearerWithout = try XCTUnwrap(descWithout["headers"].array.first?["value"].string)
+
+    let scope = NativeToolScope()
+    scope.openPanel = { _ in .init(message: "Opened") }
+    scope.snapshotProvider = { sceneFilter in
+      AXWindowSnapshotBuilder.snapshot(for: model, sceneFilter: sceneFilter)
+    }
+    let bridge = NativeMCPBridge(scope: scope)
+    let descriptor = try await bridge.start()
+    defer { bridge.stop() }
+    let url = try XCTUnwrap(URL(string: try XCTUnwrap(descriptor["url"].string)))
+    let bearer = try XCTUnwrap(descriptor["headers"].array.first?["value"].string)
+
+    func send(_ targetURL: URL, method: String, params: ACPValue = .object([:]), auth: String?, origin: String? = nil) async throws -> (Int, ACPValue) {
+      var request = URLRequest(url: targetURL, timeoutInterval: 3)
+      request.httpMethod = "POST"
+      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+      request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
+      request.setValue("2025-11-25", forHTTPHeaderField: "MCP-Protocol-Version")
+      request.setValue(auth, forHTTPHeaderField: "Authorization")
+      request.setValue(origin, forHTTPHeaderField: "Origin")
+      request.httpBody = try JSONEncoder().encode(ACPValue.object([
+        "jsonrpc": .string("2.0"), "id": .number(1), "method": .string(method), "params": params,
+      ]))
+      let (data, response) = try await URLSession.shared.data(for: request)
+      return ((response as? HTTPURLResponse)?.statusCode ?? 0, (try? JSONDecoder().decode(ACPValue.self, from: data)) ?? .null)
+    }
+
+    let listWithout = try await send(urlWithout, method: "tools/list", auth: bearerWithout)
+    XCTAssertEqual(listWithout.0, 200)
+    XCTAssertEqual(listWithout.1["result"]["tools"].array.count, 3)
+
+    let listWith = try await send(url, method: "tools/list", auth: bearer)
+    XCTAssertEqual(listWith.0, 200)
+    let tools = listWith.1["result"]["tools"].array
+    XCTAssertEqual(tools.count, 4)
+    let snapshotTool = try XCTUnwrap(tools.first { $0["name"].string == "ax_snapshot" })
+    XCTAssertEqual(snapshotTool["annotations"]["readOnlyHint"], .bool(true))
+    XCTAssertNotNil(snapshotTool["outputSchema"].object)
+
+    let unauthSnap = try await send(url, method: "tools/call", params: .object(["name": .string("ax_snapshot"), "arguments": .object([:])]), auth: nil)
+    XCTAssertEqual(unauthSnap.0, 403)
+    let originSnap = try await send(url, method: "tools/call", params: .object(["name": .string("ax_snapshot"), "arguments": .object([:])]), auth: bearer, origin: "https://example.com")
+    XCTAssertEqual(originSnap.0, 403)
+
+    scope.begin()
+    let snapshotCall = try await send(url, method: "tools/call", params: .object([
+      "name": .string("ax_snapshot"),
+      "arguments": .object(["scene": .string("panel:space")]),
+    ]), auth: bearer)
+    XCTAssertEqual(snapshotCall.0, 200)
+    XCTAssertEqual(snapshotCall.1["result"]["isError"], .bool(false))
+    XCTAssertEqual(snapshotCall.1["result"]["structuredContent"]["activeScene"].string, "panel:space")
+    let elements = snapshotCall.1["result"]["structuredContent"]["elements"].array
+    XCTAssertTrue(elements.contains { $0["id"].string == "native-space-scene" && $0["value"].string == "city" })
+
+    let badArgs = try await send(url, method: "tools/call", params: .object([
+      "name": .string("ax_snapshot"),
+      "arguments": .object(["extra": .string("nope")]),
+    ]), auth: bearer)
+    XCTAssertEqual(badArgs.1["result"]["isError"], .bool(true))
+
+    scope.revoke()
+    let revoked = try await send(url, method: "tools/call", params: .object([
+      "name": .string("ax_snapshot"),
+      "arguments": .object([:]),
+    ]), auth: bearer)
+    XCTAssertEqual(revoked.1["result"]["isError"], .bool(true))
   }
 }
 

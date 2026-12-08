@@ -160,26 +160,26 @@
     {
       "id": "assistant-dsh-detect",
       "role": "button",
-      "label": "DSH 可执行文件",
+      "label": "检测连接与模型",
       "scene": "settings:assistant",
       "actions": [
         "press"
       ],
       "access": "write",
       "preconditions": [
-        "control is enabled"
+        "无进行中的检测或测试"
       ],
       "disabledWhen": "busy",
-      "idempotent": false,
-      "reviewed": false,
+      "idempotent": true,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Assistant/Runtime/AssistantSettingsView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": "启动本地 DSH 进程读取模型选项，不纳入 v1 外部 MCP 写工具。"
     },
     {
       "id": "assistant-dsh-enabled",
       "role": "checkBox",
-      "label": null,
+      "label": "启用 DSH 助手",
       "scene": "settings:assistant",
       "actions": [
         "press",
@@ -187,31 +187,33 @@
       ],
       "access": "write",
       "preconditions": [
-        "control is enabled"
+        "当前配置已通过只读工具测试",
+        "无进行中的测试"
       ],
       "disabledWhen": "!testedCurrent || busy",
       "idempotent": false,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Assistant/Runtime/AssistantSettingsView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": "控制是否启用 DSH 助手，不纳入 v1 外部 MCP 写工具。"
     },
     {
       "id": "assistant-dsh-path",
-      "role": "staticText",
+      "role": "textField",
       "label": "DSH 可执行文件",
       "scene": "settings:assistant",
       "actions": [
+        "setValue",
         "readValue"
       ],
-      "access": "read",
+      "access": "write",
       "preconditions": [],
       "disabledWhen": null,
       "idempotent": true,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Assistant/Runtime/AssistantSettingsView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": "修改路径会重置已测试状态并关闭 DSH 开关；不纳入 v1 外部 MCP 写工具。"
     },
     {
       "id": "assistant-dsh-test",
@@ -965,34 +967,30 @@
         "press"
       ],
       "access": "write",
-      "preconditions": [
-        "command palette is visible"
-      ],
+      "preconditions": [],
       "disabledWhen": null,
       "idempotent": true,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Productivity/WorkspaceCommandView.swift",
-      "notes": "Collapses and dismisses the command palette, cancels speech, and restores prior focus when appropriate."
+      "notes": "关闭浮动快捷指令面板。"
     },
     {
       "id": "command-palette-toggle-results",
       "role": "button",
-      "label": null,
+      "label": "收起操作列表",
       "scene": "panel:assistant",
       "actions": [
         "press"
       ],
       "access": "write",
-      "preconditions": [
-        "command palette is visible and not dismissing"
-      ],
+      "preconditions": [],
       "disabledWhen": null,
       "idempotent": false,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Productivity/WorkspaceCommandView.swift",
-      "notes": "Toggles the glass palette between the input capsule and expanded results, preserving the input field and draft."
+      "notes": "展开或收起快捷指令面板的操作列表，重复触发会反转。"
     },
     {
       "id": "craft-hub-bind",
@@ -1608,7 +1606,7 @@
     {
       "id": "main-open-todo",
       "role": "button",
-      "label": null,
+      "label": "打开云乐坊待办",
       "scene": "main-window",
       "actions": [
         "press"
@@ -1616,16 +1614,16 @@
       "access": "write",
       "preconditions": [],
       "disabledWhen": null,
-      "idempotent": false,
-      "reviewed": false,
+      "idempotent": true,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/DemoContentView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": "打开独立的云乐坊待办窗口。"
     },
     {
       "id": "main-quick-capture",
       "role": "button",
-      "label": null,
+      "label": "快速记录",
       "scene": "main-window",
       "actions": [
         "press"
@@ -1633,11 +1631,11 @@
       "access": "write",
       "preconditions": [],
       "disabledWhen": null,
-      "idempotent": false,
-      "reviewed": false,
+      "idempotent": true,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/DemoContentView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": "显示 HUD 并切换到快速记录模块。"
     },
     {
       "id": "menu-bar-shelf-enabled",
@@ -1734,7 +1732,7 @@
     },
     {
       "id": "native-assistant",
-      "role": "unknown",
+      "role": "group",
       "label": null,
       "scene": "panel:assistant",
       "actions": [
@@ -1744,27 +1742,29 @@
       "preconditions": [],
       "disabledWhen": null,
       "idempotent": true,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/NativeCommandView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": "语音与文字助手根容器，仅用于定位与读取。"
     },
     {
       "id": "native-assistant-cancel",
       "role": "button",
-      "label": null,
+      "label": "取消",
       "scene": "panel:assistant",
       "actions": [
         "press"
       ],
       "access": "write",
-      "preconditions": [],
+      "preconditions": [
+        "助手正忙（仅在 store.isBusy 时挂载）"
+      ],
       "disabledWhen": null,
-      "idempotent": false,
-      "reviewed": false,
+      "idempotent": true,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/NativeCommandView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": "取消当前语音识别或 AI 请求。"
     },
     {
       "id": "native-assistant-input",
@@ -1789,21 +1789,22 @@
     {
       "id": "native-assistant-record",
       "role": "button",
-      "label": null,
+      "label": "开始语音识别",
       "scene": "panel:assistant",
       "actions": [
         "press"
       ],
       "access": "write",
       "preconditions": [
-        "control is enabled"
+        "语音处于空闲或聆听态",
+        "需麦克风与语音识别权限"
       ],
       "disabledWhen": "![\"idle\", \"listening\"].contains(store.phase)",
       "idempotent": false,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/NativeCommandView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": "触发系统录音与语音识别，不纳入 v1 外部 MCP 写工具。"
     },
     {
       "id": "native-assistant-submit",
@@ -1846,25 +1847,25 @@
     {
       "id": "native-browser-back",
       "role": "button",
-      "label": null,
+      "label": "后退",
       "scene": "panel:browser",
       "actions": [
         "press"
       ],
       "access": "write",
       "preconditions": [
-        "control is enabled"
+        "当前标签页可后退"
       ],
-      "disabledWhen": "!store.canGoBack",
+      "disabledWhen": "!tab.canGoBack",
       "idempotent": false,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Browser/NativeBrowserView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": ""
     },
     {
       "id": "native-browser-empty",
-      "role": "staticText",
+      "role": "group",
       "label": null,
       "scene": "panel:browser",
       "actions": [
@@ -1874,46 +1875,46 @@
       "preconditions": [],
       "disabledWhen": null,
       "idempotent": true,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Browser/NativeBrowserView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": "空标签页占位视图，仅在 tab.hasPage 为 false 时挂载；只读。"
     },
     {
       "id": "native-browser-error",
-      "role": "button",
-      "label": "网页载入进度",
+      "role": "group",
+      "label": null,
       "scene": "panel:browser",
       "actions": [
-        "press"
+        "readValue"
       ],
-      "access": "write",
+      "access": "read",
       "preconditions": [],
       "disabledWhen": null,
-      "idempotent": false,
-      "reviewed": false,
+      "idempotent": true,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Browser/NativeBrowserView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": "网页错误横幅容器，仅在 tab.error 非空时挂载；只读。"
     },
     {
       "id": "native-browser-forward",
       "role": "button",
-      "label": null,
+      "label": "前进",
       "scene": "panel:browser",
       "actions": [
         "press"
       ],
       "access": "write",
       "preconditions": [
-        "control is enabled"
+        "当前标签页可前进"
       ],
-      "disabledWhen": "!store.canGoForward",
+      "disabledWhen": "!tab.canGoForward",
       "idempotent": false,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Browser/NativeBrowserView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": ""
     },
     {
       "id": "native-browser-go",
@@ -1936,39 +1937,39 @@
     },
     {
       "id": "native-browser-menu",
-      "role": "staticText",
-      "label": null,
+      "role": "menuButton",
+      "label": "网页选项",
       "scene": "panel:browser",
       "actions": [
-        "readValue"
+        "press"
       ],
-      "access": "read",
+      "access": "write",
       "preconditions": [],
       "disabledWhen": null,
-      "idempotent": true,
-      "reviewed": false,
+      "idempotent": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Browser/NativeBrowserView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": "展开网页选项菜单，不纳入 v1 外部 MCP 写工具。"
     },
     {
       "id": "native-browser-reload",
-      "role": "staticText",
-      "label": null,
+      "role": "button",
+      "label": "重新载入",
       "scene": "panel:browser",
       "actions": [
-        "readValue"
+        "press"
       ],
-      "access": "read",
+      "access": "write",
       "preconditions": [
-        "control is enabled"
+        "当前标签页已加载网页"
       ],
-      "disabledWhen": "!store.hasPage",
+      "disabledWhen": "!tab.hasPage",
       "idempotent": true,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Browser/NativeBrowserView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": ""
     },
     {
       "id": "native-device",
@@ -2215,7 +2216,7 @@
     {
       "id": "native-space-hud",
       "role": "checkBox",
-      "label": null,
+      "label": "显示 HUD",
       "scene": "panel:space",
       "actions": [
         "press",
@@ -2225,51 +2226,52 @@
       "preconditions": [],
       "disabledWhen": null,
       "idempotent": false,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Space/NativeSpaceControlsView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": ""
     },
     {
       "id": "native-space-landmark",
-      "role": "staticText",
-      "label": null,
+      "role": "popUpButton",
+      "label": "当前地标",
       "scene": "panel:space",
       "actions": [
+        "select",
         "readValue"
       ],
-      "access": "read",
+      "access": "write",
       "preconditions": [],
       "disabledWhen": null,
       "idempotent": true,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Space/NativeSpaceControlsView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": ""
     },
     {
       "id": "native-space-pin",
       "role": "button",
-      "label": null,
+      "label": "固定当前地标",
       "scene": "panel:space",
       "actions": [
         "press"
       ],
       "access": "write",
       "preconditions": [
-        "control is enabled"
+        "模拟扫描已完成且当前未在扫描"
       ],
       "disabledWhen": "store.scanning || store.scanProgress < 100",
       "idempotent": false,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Space/NativeSpaceControlsView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": ""
     },
     {
       "id": "native-space-pinned-anchor",
       "role": "staticText",
-      "label": null,
+      "label": "已固定锚点",
       "scene": "panel:space",
       "actions": [
         "readValue"
@@ -2278,14 +2280,14 @@
       "preconditions": [],
       "disabledWhen": null,
       "idempotent": true,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Space/NativeSpaceControlsView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": ""
     },
     {
       "id": "native-space-preview",
-      "role": "unknown",
+      "role": "group",
       "label": null,
       "scene": "panel:space",
       "actions": [
@@ -2295,15 +2297,15 @@
       "preconditions": [],
       "disabledWhen": null,
       "idempotent": true,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Space/NativeSpaceView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": ""
     },
     {
       "id": "native-space-reset-view",
       "role": "button",
-      "label": null,
+      "label": "重置视角",
       "scene": "panel:space",
       "actions": [
         "press"
@@ -2311,50 +2313,54 @@
       "access": "write",
       "preconditions": [],
       "disabledWhen": null,
-      "idempotent": false,
-      "reviewed": false,
+      "idempotent": true,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Space/NativeSpaceControlsView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": "仅重置虚拟 3D 视角（yaw/pitch/scale），无数据破坏。"
     },
     {
       "id": "native-space-route-advance",
       "role": "button",
-      "label": null,
+      "label": "前进一步",
       "scene": "panel:space",
       "actions": [
         "press"
       ],
       "access": "write",
-      "preconditions": [],
+      "preconditions": [
+        "模拟路线已启动"
+      ],
       "disabledWhen": null,
       "idempotent": false,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Space/NativeSpaceControlsView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": ""
     },
     {
       "id": "native-space-route-end",
       "role": "button",
-      "label": null,
+      "label": "结束模拟路线",
       "scene": "panel:space",
       "actions": [
         "press"
       ],
       "access": "write",
-      "preconditions": [],
+      "preconditions": [
+        "模拟路线已启动"
+      ],
       "disabledWhen": null,
-      "idempotent": false,
-      "reviewed": false,
+      "idempotent": true,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Space/NativeSpaceControlsView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": ""
     },
     {
       "id": "native-space-route-instruction",
       "role": "staticText",
-      "label": "模拟路线进度",
+      "label": null,
       "scene": "panel:space",
       "actions": [
         "readValue"
@@ -2363,15 +2369,15 @@
       "preconditions": [],
       "disabledWhen": null,
       "idempotent": true,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Space/NativeSpaceControlsView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": ""
     },
     {
       "id": "native-space-route-start",
       "role": "button",
-      "label": null,
+      "label": "开始模拟路线",
       "scene": "panel:space",
       "actions": [
         "press"
@@ -2379,11 +2385,11 @@
       "access": "write",
       "preconditions": [],
       "disabledWhen": null,
-      "idempotent": false,
-      "reviewed": false,
+      "idempotent": true,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Space/NativeSpaceControlsView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": ""
     },
     {
       "id": "native-space-scan",
@@ -2404,7 +2410,7 @@
     },
     {
       "id": "native-space-scan-progress",
-      "role": "staticText",
+      "role": "progressIndicator",
       "label": "模拟扫描进度",
       "scene": "panel:space",
       "actions": [
@@ -2414,82 +2420,85 @@
       "preconditions": [],
       "disabledWhen": null,
       "idempotent": true,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Space/NativeSpaceControlsView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": ""
     },
     {
       "id": "native-space-scene",
-      "role": "staticText",
-      "label": null,
+      "role": "popUpButton",
+      "label": "场景",
       "scene": "panel:space",
       "actions": [
+        "select",
         "readValue"
       ],
-      "access": "read",
+      "access": "write",
       "preconditions": [],
       "disabledWhen": null,
       "idempotent": true,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Space/NativeSpaceControlsView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": "切换空间场景（garden / city / workspace / projects）。"
     },
     {
       "id": "native-space-show-hud",
       "role": "button",
-      "label": null,
+      "label": "显示 HUD",
       "scene": "panel:space",
       "actions": [
         "press"
       ],
       "access": "write",
-      "preconditions": [],
+      "preconditions": [
+        "当前 HUD 已隐藏"
+      ],
       "disabledWhen": null,
-      "idempotent": false,
-      "reviewed": false,
+      "idempotent": true,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Space/NativeSpaceView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": ""
     },
     {
       "id": "native-space-zoom-in",
       "role": "button",
-      "label": null,
+      "label": "放大",
       "scene": "panel:space",
       "actions": [
         "press"
       ],
       "access": "write",
       "preconditions": [
-        "control is enabled"
+        "当前缩放小于 1.6"
       ],
       "disabledWhen": "store.viewScale >= 1.6",
       "idempotent": false,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Space/NativeSpaceControlsView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": ""
     },
     {
       "id": "native-space-zoom-out",
       "role": "button",
-      "label": null,
+      "label": "缩小",
       "scene": "panel:space",
       "actions": [
         "press"
       ],
       "access": "write",
       "preconditions": [
-        "control is enabled"
+        "当前缩放大于 0.65"
       ],
       "disabledWhen": "store.viewScale <= 0.65",
       "idempotent": false,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Space/NativeSpaceControlsView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": ""
     },
     {
       "id": "project-add-craft-hub",
@@ -2508,7 +2517,7 @@
       "reviewed": false,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/ProjectWorkspace/ProjectRegionSections.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": "依赖外部 Craft Hub 连接与项目数据，当前本地自动化环境无法实测验证，保留 reviewed=false 且不纳入 v1 暴露工具。"
     },
     {
       "id": "project-add-folder",
@@ -2533,36 +2542,42 @@
     {
       "id": "project-choose-browser",
       "role": "button",
-      "label": null,
+      "label": "选择 Chrome 应用",
       "scene": "panel:project-regions",
       "actions": [
         "press"
       ],
       "access": "write",
-      "preconditions": [],
-      "disabledWhen": null,
+      "preconditions": [
+        "配置可编辑",
+        "需用户在系统文件选择器中选择"
+      ],
+      "disabledWhen": "!projects.editable",
       "idempotent": false,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/ProjectWorkspace/ProjectRegionSections.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": "打开系统 NSOpenPanel，需人工交互，不纳入 v1 外部 MCP 写工具。"
     },
     {
       "id": "project-choose-editor",
       "role": "button",
-      "label": null,
+      "label": "选择 VS Code 应用",
       "scene": "panel:project-regions",
       "actions": [
         "press"
       ],
       "access": "write",
-      "preconditions": [],
-      "disabledWhen": null,
+      "preconditions": [
+        "配置可编辑",
+        "需用户在系统文件选择器中选择"
+      ],
+      "disabledWhen": "!projects.editable",
       "idempotent": false,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/ProjectWorkspace/ProjectRegionSections.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": "打开系统 NSOpenPanel，需人工交互，不纳入 v1 外部 MCP 写工具。"
     },
     {
       "id": "project-folder-path",
@@ -2576,14 +2591,14 @@
       "preconditions": [],
       "disabledWhen": null,
       "idempotent": true,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/ProjectWorkspace/ProjectRegionSections.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": ""
     },
     {
       "pattern": "project-open-result-{id}",
-      "role": "staticText",
+      "role": "group",
       "label": null,
       "scene": "panel:project-regions",
       "actions": [
@@ -2593,82 +2608,89 @@
       "preconditions": [],
       "disabledWhen": null,
       "idempotent": true,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/ProjectWorkspace/ProjectRegionSections.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": ""
     },
     {
       "id": "project-open-workspace",
       "role": "button",
-      "label": null,
+      "label": "打开工作区",
       "scene": "panel:project-regions",
       "actions": [
         "press"
       ],
       "access": "write",
       "preconditions": [
-        "control is enabled"
+        "配置可编辑"
       ],
       "disabledWhen": "!projects.editable",
       "idempotent": false,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/ProjectWorkspace/ProjectRegionSections.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": "拉起外部 VS Code 与 Chrome 浏览器，不纳入 v1 外部 MCP 写工具。"
     },
     {
       "id": "project-region-name",
-      "role": "staticText",
+      "role": "textField",
       "label": "区域名称",
       "scene": "panel:project-regions",
       "actions": [
+        "setValue",
         "readValue"
       ],
-      "access": "read",
+      "access": "write",
       "preconditions": [
-        "control is enabled"
+        "非 Craft Hub 托管区域",
+        "配置可编辑"
       ],
-      "disabledWhen": "region.craftHub != nil",
+      "disabledWhen": "region.craftHub != nil || !projects.editable",
       "idempotent": true,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/ProjectWorkspace/ProjectRegionSections.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": "编辑区域草稿名称，需保存配置后落盘；不纳入 v1 外部 MCP 写工具。"
     },
     {
       "id": "project-region-slot",
-      "role": "staticText",
-      "label": "工作网址（每行一个）",
+      "role": "popUpButton",
+      "label": "区域位置",
       "scene": "panel:project-regions",
       "actions": [
+        "select",
         "readValue"
       ],
-      "access": "read",
-      "preconditions": [],
-      "disabledWhen": null,
+      "access": "write",
+      "preconditions": [
+        "配置可编辑"
+      ],
+      "disabledWhen": "!projects.editable",
       "idempotent": true,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/ProjectWorkspace/ProjectRegionSections.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": "调整项目区域槽位，不纳入 v1 外部 MCP 写工具。"
     },
     {
       "id": "project-remove",
       "role": "button",
-      "label": null,
+      "label": "移除项目区域",
       "scene": "panel:project-regions",
       "actions": [
         "press"
       ],
       "access": "write",
-      "preconditions": [],
-      "disabledWhen": null,
+      "preconditions": [
+        "配置可编辑"
+      ],
+      "disabledWhen": "!projects.editable",
       "idempotent": false,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/ProjectWorkspace/ProjectRegionSections.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": "高风险移除操作（不删磁盘文件，可撤销），不纳入 v1 外部 MCP 写工具。"
     },
     {
       "id": "project-save",
@@ -2706,20 +2728,23 @@
     },
     {
       "id": "project-websites",
-      "role": "staticText",
+      "role": "textField",
       "label": "工作网址（每行一个）",
       "scene": "panel:project-regions",
       "actions": [
+        "setValue",
         "readValue"
       ],
-      "access": "read",
-      "preconditions": [],
-      "disabledWhen": null,
+      "access": "write",
+      "preconditions": [
+        "配置可编辑"
+      ],
+      "disabledWhen": "!projects.editable",
       "idempotent": true,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/ProjectWorkspace/ProjectRegionSections.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+      "notes": "编辑区域草稿网址，不纳入 v1 外部 MCP 写工具。"
     },
     {
       "id": "quick-capture-draft",
@@ -2758,7 +2783,7 @@
     {
       "id": "workspace-command-input",
       "role": "textField",
-      "label": null,
+      "label": "搜索操作，或输入“记下…”、“专注 25 分钟”",
       "scene": "panel:assistant",
       "actions": [
         "setValue",
@@ -2767,14 +2792,14 @@
       ],
       "access": "write",
       "preconditions": [
-        "speech is idle or in error"
+        "当前未在进行语音采集"
       ],
-      "disabledWhen": "speechPhase is requesting, listening or processing",
+      "disabledWhen": "[\"requesting\", \"listening\", \"processing\"].contains(commands.speechPhase)",
       "idempotent": true,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Productivity/WorkspaceCommandView.swift",
-      "notes": "Command input shared by the page and floating glass palette. Editing only updates the draft; Return executes the selected command."
+      "notes": "快捷指令输入框，设置文本后可回车或按操作列表执行。"
     },
     {
       "id": "app-language",
@@ -2918,59 +2943,8 @@
     },
     {
       "id": "native-browser-new-tab",
-      "role": "staticText",
+      "role": "button",
       "label": "新建标签页",
-      "scene": "panel:browser",
-      "actions": [
-        "readValue"
-      ],
-      "access": "read",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": true,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Browser/NativeBrowserView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
-    },
-    {
-      "pattern": "native-browser-tab-{id}",
-      "role": "staticText",
-      "label": null,
-      "scene": "panel:browser",
-      "actions": [
-        "readValue"
-      ],
-      "access": "read",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": true,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Browser/NativeBrowserView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
-    },
-    {
-      "pattern": "native-browser-tab-close-{id}",
-      "role": "staticText",
-      "label": "关闭标签页",
-      "scene": "panel:browser",
-      "actions": [
-        "readValue"
-      ],
-      "access": "read",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": true,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Browser/NativeBrowserView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
-    },
-    {
-      "id": "native-browser-open-external",
-      "role": "popUpButton",
-      "label": "在默认浏览器中打开",
       "scene": "panel:browser",
       "actions": [
         "press"
@@ -2979,10 +2953,63 @@
       "preconditions": [],
       "disabledWhen": null,
       "idempotent": false,
-      "reviewed": false,
+      "reviewed": true,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Browser/NativeBrowserView.swift",
-      "notes": "主按钮使用系统默认浏览器打开当前页；下拉菜单选择 Safari 或 Google Chrome。"
+      "notes": "在内置浏览器中新建空白标签页并激活。"
+    },
+    {
+      "pattern": "native-browser-tab-{id}",
+      "role": "button",
+      "label": "切换标签页",
+      "scene": "panel:browser",
+      "actions": [
+        "press"
+      ],
+      "access": "write",
+      "preconditions": [],
+      "disabledWhen": null,
+      "idempotent": true,
+      "reviewed": true,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/Browser/NativeBrowserView.swift",
+      "notes": "激活指定的内置浏览器标签页。"
+    },
+    {
+      "pattern": "native-browser-tab-close-{id}",
+      "role": "button",
+      "label": "关闭标签页",
+      "scene": "panel:browser",
+      "actions": [
+        "press"
+      ],
+      "access": "write",
+      "preconditions": [],
+      "disabledWhen": null,
+      "idempotent": false,
+      "reviewed": true,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/Browser/NativeBrowserView.swift",
+      "notes": "关闭指定标签页（非幂等），不纳入 v1 外部 MCP 写工具。"
+    },
+    {
+      "id": "native-browser-open-external",
+      "role": "menuButton",
+      "label": "在默认浏览器中打开",
+      "scene": "panel:browser",
+      "actions": [
+        "press"
+      ],
+      "access": "write",
+      "preconditions": [
+        "当前标签页已有网页地址"
+      ],
+      "disabledWhen": "tab.currentURL == nil",
+      "idempotent": true,
+      "reviewed": true,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/Browser/NativeBrowserView.swift",
+      "notes": "拉起外部浏览器应用，不纳入 v1 外部 MCP 写工具。"
     },
     {
       "id": "yunle-todos-window",
@@ -3611,6 +3638,43 @@
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Productivity/YunleTodoView.swift",
       "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+    },
+    {
+      "id": "assistant-external-mcp-copy-config",
+      "role": "button",
+      "label": "复制 MCP 配置",
+      "scene": "settings:assistant",
+      "actions": [
+        "press"
+      ],
+      "access": "write",
+      "preconditions": [
+        "本地 AX MCP 服务已启动"
+      ],
+      "disabledWhen": "!externalMCP.isRunning",
+      "idempotent": true,
+      "reviewed": true,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/Assistant/Runtime/AssistantSettingsView.swift",
+      "notes": "将带本次会话令牌的回环 MCP 客户端配置复制到剪贴板；不暴露给外部 MCP。"
+    },
+    {
+      "id": "assistant-external-mcp-toggle",
+      "role": "checkBox",
+      "label": "启用本地 AX MCP 服务",
+      "scene": "settings:assistant",
+      "actions": [
+        "press",
+        "readValue"
+      ],
+      "access": "write",
+      "preconditions": [],
+      "disabledWhen": null,
+      "idempotent": false,
+      "reviewed": true,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/Assistant/Runtime/AssistantSettingsView.swift",
+      "notes": "在本机回环地址启停只读与 v1 安全动作 MCP 服务，默认关闭；不暴露给外部 MCP。"
     }
   ]
 }

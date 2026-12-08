@@ -103,6 +103,7 @@ jobs:
           node-version-file: .node-version
       - run: swift --version
       - run: node --test tests/release/*.test.mjs
+      - run: node scripts/generate-ax-contract.mjs
       - run: swift test --package-path packages/augma-ui
       - run: swift test --package-path apps/mac
   ci:

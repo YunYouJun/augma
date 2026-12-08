@@ -2056,3 +2056,9 @@
 "已超额" = "Over Quota";
 "账号 ID" = "Account ID";
 "复制账号 ID" = "Copy Account ID";
+"外部 Agent（本地 MCP）" = "External Agent (Local MCP)";
+"启用本地 AX MCP 服务" = "Enable Local AX MCP Server";
+"默认关闭。仅监听 127.0.0.1 并生成每会话随机令牌；只开放已复核的只读与 v1 安全 UI 动作，不包含清理、删除或文件选择器确认。" = "Off by default. Listens only on 127.0.0.1 with a per-session random bearer token; exposes only reviewed read-only and v1 safe UI actions without cleanup, delete, or file-picker approvals.";
+"已开放 %lld 个工具" = "%lld tool(s) exposed";
+"复制 MCP 配置" = "Copy MCP Config";
+"已复制 MCP 配置" = "Copied MCP Config";

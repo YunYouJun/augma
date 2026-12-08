@@ -30,6 +30,7 @@ final class NativeAssistantStore: ObservableObject {
   var performAction: ((NativeAssistantAction) -> NativeAssistantResult)?
   var performWorkspaceCommand: ((WorkspaceCommand) -> NativeAssistantResult)?
   var performCleanupRequest: ((String) -> NativeAssistantResult)?
+  var snapshotProvider: ((String?) -> AXWindowSnapshot)?
   private(set) var history: [NativeAssistantTurn] = []
 
   var isBusy: Bool { phase != "idle" }
@@ -249,6 +250,20 @@ final class NativeAssistantStore: ObservableObject {
         return NativeAssistantResult(message: "Window unavailable", isError: true)
       }
       return perform(action)
+    }
+    toolScope.snapshotProvider = { [weak self] sceneFilter in
+      guard let self, !self.closed, let provider = self.snapshotProvider else {
+        return AXWindowSnapshot(
+          capturedAt: Date.now.ISO8601Format(),
+          presentation: "main",
+          activeModule: nil,
+          activeScene: "main-window",
+          hudVisible: true,
+          visibleScenes: [],
+          elements: []
+        )
+      }
+      return provider(sceneFilter)
     }
     request = Task { [weak self] in
       guard let self else { return }

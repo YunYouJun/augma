@@ -94,6 +94,9 @@ mkdir -p "$APP_CONTENTS/MacOS" "$APP_CONTENTS/Resources"
 cp "$BUILD_DIR/$APP_NAME" "$APP_BINARY"
 # String tables live outside the SwiftPM target so SwiftUI finds them in the main bundle.
 cp -R "$PACKAGE_DIR/Localization/." "$APP_CONTENTS/Resources/"
+if [[ -f "$PACKAGE_DIR/docs/ax-contract.json" ]]; then
+  cp "$PACKAGE_DIR/docs/ax-contract.json" "$APP_CONTENTS/Resources/ax-contract.json"
+fi
 mkdir -p "$APP_CONTENTS/Resources/LinkCatalog"
 cp -R "$ROOT_DIR/plugins/breathing-orbit/BreathingOrbit.augmaplugin" "$APP_CONTENTS/Resources/LinkCatalog/"
 chmod +x "$APP_BINARY"
