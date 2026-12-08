@@ -342,6 +342,100 @@ final class AXMCPBridgeTests: XCTestCase {
     XCTAssertNotEqual(afterStop.exitCode, 0, "External client must fail after server stops")
   }
 
+  func testExternalMCPExposesReadOnlyCleanupToolsWithoutLeakingPathsOrAllowingExecution() async throws {
+    let tempHome = FileManager.default.temporaryDirectory
+      .appendingPathComponent("augma-mcp-cleanup-\(UUID().uuidString)")
+      .standardizedFileURL.resolvingSymlinksInPath()
+    let downloads = tempHome.appendingPathComponent("Downloads")
+    try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempHome) }
+
+    let dmg = downloads.appendingPathComponent("secret-project-installer.dmg")
+    try Data(repeating: 0x22, count: 4096).write(to: dmg)
+    try FileManager.default.setAttributes(
+      [.modificationDate: Date(timeIntervalSinceNow: -10 * 86_400)],
+      ofItemAtPath: dmg.path
+    )
+
+    let scanner = SystemCleanupScanner(
+      home: tempHome,
+      trash: { _ in XCTFail("MCP cleanup tools must never execute trash operations") }
+    )
+    let engine = NativeFileCleanupEngine(scanner: scanner)
+
+    let catalog = try AXContractCatalog.loadDefault()
+    let server = ExternalAXMCPServer(
+      catalog: catalog,
+      observeLifecycle: false,
+      cleanupCapabilitiesProvider: {
+        [await engine.capabilities()]
+      },
+      cleanupEngine: engine
+    )
+    defer { server.stop() }
+
+    try await server.start()
+    let endpointURL = try XCTUnwrap(server.endpointURL)
+    let url = try XCTUnwrap(URL(string: endpointURL))
+    let auth = try XCTUnwrap(server.bearerToken).isEmpty ? nil : "Bearer \(server.bearerToken!)"
+
+    _ = try await postMCP(url: url, method: "initialize", id: 1, params: .object([
+      "protocolVersion": .string("2025-11-25"),
+      "capabilities": .object([:]),
+      "clientInfo": .object(["name": .string("cleanup-test-client"), "version": .string("1.0")]),
+    ]), auth: auth)
+
+    let (listStatus, listPayload) = try await postMCP(url: url, method: "tools/list", id: 2, auth: auth)
+    XCTAssertEqual(listStatus, 200)
+    let listedTools = listPayload["result"]["tools"].array
+    let toolNames = Set(listedTools.compactMap { $0["name"].string })
+    XCTAssertTrue(toolNames.contains("cleanup_capabilities"))
+    XCTAssertTrue(toolNames.contains("cleanup_scan"))
+    XCTAssertTrue(toolNames.contains("cleanup_plan"))
+    XCTAssertFalse(toolNames.contains { $0.contains("execute") || $0.contains("trash") || $0.contains("prune") || $0.contains("czkawka") })
+
+    for cleanupTool in listedTools where (cleanupTool["name"].string ?? "").hasPrefix("cleanup_") {
+      XCTAssertEqual(cleanupTool["annotations"]["readOnlyHint"], .bool(true))
+    }
+
+    let (capStatus, capPayload) = try await postMCP(url: url, method: "tools/call", id: 3, params: .object([
+      "name": .string("cleanup_capabilities"),
+      "arguments": .object([:]),
+    ]), auth: auth)
+    XCTAssertEqual(capStatus, 200)
+    XCTAssertEqual(capPayload["result"]["isError"], .bool(false))
+    let capsArray = capPayload["result"]["structuredContent"]["capabilities"].array
+    XCTAssertEqual(capsArray.first?["id"].string, NativeFileCleanupEngine.engineID)
+
+    let (scanStatus, scanPayload) = try await postMCP(url: url, method: "tools/call", id: 4, params: .object([
+      "name": .string("cleanup_scan"),
+      "arguments": .object([:]),
+    ]), auth: auth)
+    XCTAssertEqual(scanStatus, 200)
+    XCTAssertEqual(scanPayload["result"]["isError"], .bool(false))
+    let scanJSON = String(decoding: try JSONEncoder().encode(scanPayload), as: UTF8.self)
+    XCTAssertFalse(scanJSON.contains(tempHome.path), "Raw filesystem paths must not leak over MCP")
+    XCTAssertFalse(scanJSON.contains("secret-project-installer.dmg"), "Filenames must not leak over MCP")
+
+    let scanID = try XCTUnwrap(scanPayload["result"]["structuredContent"]["scanID"].string)
+    let firstCandidateID = try XCTUnwrap(
+      scanPayload["result"]["structuredContent"]["candidates"].array.first?["id"].string
+    )
+
+    let (planStatus, planPayload) = try await postMCP(url: url, method: "tools/call", id: 5, params: .object([
+      "name": .string("cleanup_plan"),
+      "arguments": .object([
+        "scanID": .string(scanID),
+        "candidateIDs": .array([.string(firstCandidateID)]),
+      ]),
+    ]), auth: auth)
+    XCTAssertEqual(planStatus, 200)
+    XCTAssertEqual(planPayload["result"]["isError"], .bool(false))
+    let planContent = planPayload["result"]["structuredContent"]
+    XCTAssertEqual(planContent["requiresNativeUIApproval"], .bool(true))
+    XCTAssertEqual(planContent["totalEstimatedBytes"], .number(4096))
+  }
+
   private static func runNode(script: String, env: [String: String]) async throws -> (exitCode: Int32, stdout: String, stderr: String) {
     try await Task.detached {
       let process = Process()

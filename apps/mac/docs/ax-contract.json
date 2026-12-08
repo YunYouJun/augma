@@ -3675,6 +3675,160 @@
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Assistant/Runtime/AssistantSettingsView.swift",
       "notes": "在本机回环地址启停只读与 v1 安全动作 MCP 服务，默认关闭；不暴露给外部 MCP。"
+    },
+    {
+      "id": "cleanup-devtool-execute-docker",
+      "role": "button",
+      "label": "执行官方清理",
+      "scene": "panel:cleanup",
+      "actions": [
+        "press"
+      ],
+      "access": "write",
+      "preconditions": [
+        "已生成只读预览",
+        "用户在原生 UI 弹窗中确认"
+      ],
+      "disabledWhen": null,
+      "idempotent": false,
+      "reviewed": true,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/SystemMonitor/Cleanup/DevToolCleanupSection.swift",
+      "notes": "开发工具官方 prune 写操作，必须由原生 UI 确认，禁止外部 MCP 执行。"
+    },
+    {
+      "id": "cleanup-devtool-execute-pnpm",
+      "role": "button",
+      "label": "执行官方清理",
+      "scene": "panel:cleanup",
+      "actions": [
+        "press"
+      ],
+      "access": "write",
+      "preconditions": [
+        "已生成只读预览",
+        "用户在原生 UI 弹窗中确认"
+      ],
+      "disabledWhen": null,
+      "idempotent": false,
+      "reviewed": true,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/SystemMonitor/Cleanup/DevToolCleanupSection.swift",
+      "notes": "开发工具官方 prune 写操作，必须由原生 UI 确认，禁止外部 MCP 执行。"
+    },
+    {
+      "id": "cleanup-devtool-execute-uv",
+      "role": "button",
+      "label": "执行官方清理",
+      "scene": "panel:cleanup",
+      "actions": [
+        "press"
+      ],
+      "access": "write",
+      "preconditions": [
+        "已生成只读预览",
+        "用户在原生 UI 弹窗中确认"
+      ],
+      "disabledWhen": null,
+      "idempotent": false,
+      "reviewed": true,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/SystemMonitor/Cleanup/DevToolCleanupSection.swift",
+      "notes": "开发工具官方 prune 写操作，必须由原生 UI 确认，禁止外部 MCP 执行。"
+    },
+    {
+      "id": "cleanup-devtools-scan",
+      "role": "button",
+      "label": "扫描",
+      "scene": "panel:cleanup",
+      "actions": [
+        "press"
+      ],
+      "access": "write",
+      "preconditions": [
+        "无进行中的开发工具扫描或清理"
+      ],
+      "disabledWhen": "devTools.busy",
+      "idempotent": true,
+      "reviewed": true,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/SystemMonitor/Cleanup/DevToolCleanupSection.swift",
+      "notes": "只读检测本机 Docker / pnpm / uv 缓存占用，不纳入 v1 外部 MCP 写工具。"
+    },
+    {
+      "id": "disk-usage-largest-files",
+      "role": "group",
+      "label": null,
+      "scene": "panel:storage-analysis",
+      "actions": [
+        "readValue"
+      ],
+      "access": "read",
+      "preconditions": [],
+      "disabledWhen": null,
+      "idempotent": true,
+      "reviewed": true,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/SystemMonitor/DiskUsage/DiskUsageRanking.swift",
+      "notes": "跨子目录独立大文件排行只读分组。"
+    },
+    {
+      "id": "market-czkawka-install",
+      "role": "button",
+      "label": "安装 Czkawka CLI",
+      "scene": "panel:market",
+      "actions": [
+        "press"
+      ],
+      "access": "write",
+      "preconditions": [
+        "本机已安装 Homebrew 且环境受控"
+      ],
+      "disabledWhen": null,
+      "idempotent": false,
+      "reviewed": true,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/Market/ApplicationToolsView.swift",
+      "notes": "按需通过 Homebrew 安装只读重复文件扫描工具，不纳入 v1 外部 MCP 写工具。"
+    },
+    {
+      "id": "market-czkawka-scan",
+      "role": "button",
+      "label": "扫描重复文件（只读）",
+      "scene": "panel:market",
+      "actions": [
+        "press"
+      ],
+      "access": "write",
+      "preconditions": [
+        "已安装已验证版本 Czkawka CLI",
+        "用户在系统目录选择器中选择范围"
+      ],
+      "disabledWhen": null,
+      "idempotent": true,
+      "reviewed": true,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/Market/ApplicationToolsView.swift",
+      "notes": "打开目录选择器执行只读重复文件扫描，不纳入 v1 外部 MCP 写工具。"
+    },
+    {
+      "id": "market-purge-open",
+      "role": "button",
+      "label": "打开",
+      "scene": "panel:market",
+      "actions": [
+        "press"
+      ],
+      "access": "write",
+      "preconditions": [
+        "本机已安装 Purge.app"
+      ],
+      "disabledWhen": null,
+      "idempotent": true,
+      "reviewed": true,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/Market/ApplicationToolsView.swift",
+      "notes": "拉起独立 MIT GUI 应用 Purge，不纳入 v1 外部 MCP 写工具。"
     }
   ]
 }

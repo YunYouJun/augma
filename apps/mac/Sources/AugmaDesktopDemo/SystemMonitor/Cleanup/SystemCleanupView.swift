@@ -7,6 +7,7 @@ struct SystemCleanupView: View {
   @ObservedObject private var homebrew: HomebrewCleanupStore
   @ObservedObject private var simulator: SimulatorCleanupStore
   @ObservedObject private var codex: CodexStorageStore
+  @ObservedObject private var devTools: DevToolCleanupStore
   @Environment(\.dismiss) private var dismiss
   @State private var observerID = "system-cleanup-" + UUID().uuidString
   @State private var confirmingTrash = false
@@ -22,6 +23,7 @@ struct SystemCleanupView: View {
     self.homebrew = store.homebrew
     self.simulator = store.simulator
     self.codex = store.codex
+    self.devTools = store.devTools
   }
 
   private var isBusy: Bool { store.isBusy || homebrew.isBusy }
@@ -40,9 +42,10 @@ struct SystemCleanupView: View {
       ScrollView {
         VStack(alignment: .leading, spacing: NativePageLayout.sectionSpacing) {
           diskSection
-          CodexStorageSection(store: codex, disabled: store.phase != .idle || homebrew.isBusy || simulator.isBusy)
+          CodexStorageSection(store: codex, disabled: store.phase != .idle || homebrew.isBusy || simulator.isBusy || devTools.isBusy)
           HomebrewCleanupSection(store: homebrew, disabled: store.isBusy)
-          SimulatorCleanupSection(store: simulator, disabled: store.phase != .idle || homebrew.isBusy)
+          DevToolCleanupSection(store: devTools, disabled: store.phase != .idle || homebrew.isBusy || simulator.isBusy || codex.isBusy)
+          SimulatorCleanupSection(store: simulator, disabled: store.phase != .idle || homebrew.isBusy || devTools.isBusy)
           ApplicationCleanupSection(monitor: monitor, disabled: isBusy)
           aiSection
           if !store.feedback.isEmpty {
@@ -69,6 +72,9 @@ struct SystemCleanupView: View {
     }
     .onChange(of: simulator.phase) { _, phase in
       if phase == .idle && simulator.receipt != nil { Task { await monitor.refresh() } }
+    }
+    .onChange(of: devTools.phase) { _, phase in
+      if phase == .idle && !devTools.receipts.isEmpty { Task { await monitor.refresh() } }
     }
     .onReceive(NotificationCenter.default.publisher(for: .augmaDeepSeekConfigChanged)) { _ in
       aiReady = AssistantRuntimeSettings.isReady
@@ -109,9 +115,43 @@ struct SystemCleanupView: View {
           }
         }
         if let scan = store.scan {
+          VStack(alignment: .leading, spacing: 6) {
+            HStack {
+              Text(String(format: String(appLocalized: "扫描时间：%@"), scan.scannedAt.formatted(date: .omitted, time: .standard)))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+              Spacer()
+              Text(String(format: String(appLocalized: "共 %lld 项"), Int64(scan.candidates.count)))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+            }
+            if !scan.sourceSummaries.isEmpty {
+              ForEach(scan.sourceSummaries) { source in
+                HStack(spacing: 6) {
+                  Text(source.title)
+                    .font(.caption.weight(.medium))
+                  Text(String(format: String(appLocalized: "%lld 项 · %@"), Int64(source.candidateCount), SystemMetricFormat.bytes(source.estimatedBytes)))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                  if let reason = source.incompleteReason, source.incomplete {
+                    Text(reason)
+                      .font(.caption2)
+                      .foregroundStyle(.orange)
+                      .lineLimit(1)
+                  }
+                }
+              }
+            }
+          }
           if scan.incomplete {
             Label("部分目录无法读取或已达到扫描上限，结果不完整；未完整检查的项目不会列出。", systemImage: "info.circle")
               .font(.caption).foregroundStyle(.secondary)
+          }
+          if let offline = store.offlineRecommendation, store.advice == nil {
+            Text(offline.summary)
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .textSelection(.enabled)
           }
           if scan.candidates.isEmpty {
             Text("本次扫描未发现符合条件的项目。").foregroundStyle(.secondary)
@@ -141,6 +181,19 @@ struct SystemCleanupView: View {
           }
         }
         if store.phase == .cleaning { ProgressView("正在移入废纸篓…").controlSize(.small) }
+        if let receipt = store.lastReceipt {
+          VStack(alignment: .leading, spacing: 4) {
+            Text(receipt.summary).font(.callout.weight(.medium))
+            if let delta = receipt.availableSpaceDelta {
+              let signed = (delta >= 0 ? "+" : "-") + SystemMetricFormat.bytes(UInt64(abs(delta)))
+              Text(String(format: String(appLocalized: "同卷可用空间变化：%@（受并发写入与废纸篓留存影响）"), signed))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+            }
+          }
+          .padding(8)
+          .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+        }
         Text("移入废纸篓后仍占用磁盘空间；确认不再需要后，可在 Finder 中清空废纸篓。")
           .font(.caption).foregroundStyle(.secondary)
       }
@@ -170,6 +223,12 @@ struct SystemCleanupView: View {
           Text(candidate.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
           Text(candidate.category.title + " · " + SystemMetricFormat.bytes(candidate.bytes))
             .font(.caption).foregroundStyle(.secondary)
+          if !candidate.reason.isEmpty || !candidate.rebuildCost.isEmpty {
+            Text([candidate.reason, candidate.rebuildCost].filter { !$0.isEmpty }.joined(separator: " · "))
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+              .lineLimit(2)
+          }
           Text(candidate.url.deletingLastPathComponent().path).font(.caption2)
             .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
         }

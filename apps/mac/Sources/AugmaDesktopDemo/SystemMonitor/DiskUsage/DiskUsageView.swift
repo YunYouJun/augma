@@ -26,7 +26,8 @@ struct DiskUsageView: View {
             summary(snapshot)
             contents(node, snapshot: snapshot)
             if let hub { DiskUsageProjectSection(hub: hub, node: node) }
-            DiskUsageRanking(node: node, metric: store.metric, focus: store.focus)
+            DiskUsageRanking(node: node, metric: store.metric, entries: store.largestDirectories, focus: store.focus)
+            DiskUsageFileRanking(node: node, metric: store.metric, entries: store.largestFiles)
             advice(node)
             diagnostics(snapshot)
           } else if !store.scanning {
@@ -118,9 +119,7 @@ struct DiskUsageView: View {
           Text(node.incomplete ? String(appLocalized: "此目录尚未完整读取。") : String(appLocalized: "当前统计口径下没有已测得占用的项目。"))
             .foregroundStyle(.secondary)
         }
-        ForEach(Array(node.children.sorted {
-          $0.bytes(store.metric) == $1.bytes(store.metric) ? $0.id < $1.id : $0.bytes(store.metric) > $1.bytes(store.metric)
-        }.prefix(20))) { entry in
+        ForEach(store.topChildren) { entry in
           DiskUsageEntryRow(node: entry, metric: store.metric) { store.focus(entry) }
         }
         if node.children.count > 20 { Text("此处显示占用最大的 20 项，可选择更具体的目录重新扫描。").font(.caption).foregroundStyle(.secondary) }

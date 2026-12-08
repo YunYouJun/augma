@@ -94,6 +94,60 @@ final class HudAppDelegate: NSObject, NSApplicationDelegate {
         ?? .augma
       UserDefaults.standard.set(current.toggled.rawValue, forKey: NativeWindowLayout.storageKey)
     }
+    let nativeCleanupEngine = NativeFileCleanupEngine()
+    ExternalAXMCPServer.shared.cleanupEngine = nativeCleanupEngine
+    ExternalAXMCPServer.shared.cleanupCapabilitiesProvider = {
+      let homebrewEngine = HomebrewCleanupEngine()
+      let dockerEngine = DockerBuildCacheClient()
+      let pnpmEngine = DirectoryCacheToolClient.pnpm()
+      let uvEngine = DirectoryCacheToolClient.uv()
+      async let nativeCaps = nativeCleanupEngine.capabilities()
+      async let brewCaps = homebrewEngine.capabilities()
+      async let dockerCaps = dockerEngine.capabilities()
+      async let pnpmCaps = pnpmEngine.capabilities()
+      async let uvCaps = uvEngine.capabilities()
+      let moleInstallation = try? await MoleToolClient().inspect()
+      let czkawkaInstallation = try? await CzkawkaToolClient().inspect()
+      let purgeInstallation = PurgeToolClient().inspect()
+      return await [nativeCaps, brewCaps, dockerCaps, pnpmCaps, uvCaps] + [
+        CleanupEngineCapabilities(
+          id: "market.mole",
+          name: "Mole CLI",
+          installed: moleInstallation?.version != nil,
+          version: moleInstallation?.version,
+          supportedActions: [.reviewOnly],
+          supportsReadOnlyScan: moleInstallation?.supported ?? false,
+          supportsStructuredPreview: moleInstallation?.supported ?? false,
+          supportsObjectExecution: false,
+          supportsSourceExecution: false,
+          restriction: moleInstallation?.supported == true ? nil : String(appLocalized: "只读磁盘占用分析，按需通过 Homebrew 安装")
+        ),
+        CleanupEngineCapabilities(
+          id: "market.czkawka",
+          name: "Czkawka CLI",
+          installed: czkawkaInstallation?.version != nil,
+          version: czkawkaInstallation?.version,
+          supportedActions: [.reviewOnly],
+          supportsReadOnlyScan: czkawkaInstallation?.supported ?? false,
+          supportsStructuredPreview: czkawkaInstallation?.supported ?? false,
+          supportsObjectExecution: false,
+          supportsSourceExecution: false,
+          restriction: czkawkaInstallation?.supported == true ? nil : String(appLocalized: "只读重复文件扫描，按需通过 Homebrew 安装")
+        ),
+        CleanupEngineCapabilities(
+          id: "market.purge",
+          name: "Purge App",
+          installed: purgeInstallation.installed,
+          version: purgeInstallation.version,
+          supportedActions: [.reviewOnly],
+          supportsReadOnlyScan: false,
+          supportsStructuredPreview: false,
+          supportsObjectExecution: false,
+          supportsSourceExecution: false,
+          restriction: String(appLocalized: "MIT 独立 GUI 应用，无 CLI/MCP 接口；仅探测与打开")
+        ),
+      ]
+    }
     Task { await plugins.load() }
     AssistantMagpieConfiguration.shared.start()
     NSApp.setActivationPolicy(.regular)

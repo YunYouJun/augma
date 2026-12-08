@@ -666,6 +666,56 @@ const CURATION = {
   'immersive-dock-{id}': curated({ label: 'Dock 入口', notes: '打开模块、应用或扩展；重复触发结果通常相同。' }),
   'native-notifications-clear': curated({ label: '清空通知', notes: '清空当前通知列表，不可撤销。' }),
   'native-device-connect': curated({ label: '连接设备', notes: '切换模拟设备连接状态。' }),
+  'disk-usage-largest-files': curated({
+    role: 'group',
+    actions: ['readValue'],
+    access: 'read',
+    idempotent: true,
+    notes: '跨子目录独立大文件排行只读分组。',
+  }),
+  'cleanup-devtools-scan': curated({
+    label: '扫描',
+    disabledWhen: 'devTools.busy',
+    preconditions: ['无进行中的开发工具扫描或清理'],
+    idempotent: true,
+    notes: '只读检测本机 Docker / pnpm / uv 缓存占用，不纳入 v1 外部 MCP 写工具。',
+  }),
+  'cleanup-devtool-execute-docker': curated({
+    label: '执行官方清理',
+    preconditions: ['已生成只读预览', '用户在原生 UI 弹窗中确认'],
+    idempotent: false,
+    notes: '开发工具官方 prune 写操作，必须由原生 UI 确认，禁止外部 MCP 执行。',
+  }),
+  'cleanup-devtool-execute-pnpm': curated({
+    label: '执行官方清理',
+    preconditions: ['已生成只读预览', '用户在原生 UI 弹窗中确认'],
+    idempotent: false,
+    notes: '开发工具官方 prune 写操作，必须由原生 UI 确认，禁止外部 MCP 执行。',
+  }),
+  'cleanup-devtool-execute-uv': curated({
+    label: '执行官方清理',
+    preconditions: ['已生成只读预览', '用户在原生 UI 弹窗中确认'],
+    idempotent: false,
+    notes: '开发工具官方 prune 写操作，必须由原生 UI 确认，禁止外部 MCP 执行。',
+  }),
+  'market-czkawka-install': curated({
+    label: '安装 Czkawka CLI',
+    preconditions: ['本机已安装 Homebrew 且环境受控'],
+    idempotent: false,
+    notes: '按需通过 Homebrew 安装只读重复文件扫描工具，不纳入 v1 外部 MCP 写工具。',
+  }),
+  'market-czkawka-scan': curated({
+    label: '扫描重复文件（只读）',
+    preconditions: ['已安装已验证版本 Czkawka CLI', '用户在系统目录选择器中选择范围'],
+    idempotent: true,
+    notes: '打开目录选择器执行只读重复文件扫描，不纳入 v1 外部 MCP 写工具。',
+  }),
+  'market-purge-open': curated({
+    label: '打开',
+    preconditions: ['本机已安装 Purge.app'],
+    idempotent: true,
+    notes: '拉起独立 MIT GUI 应用 Purge，不纳入 v1 外部 MCP 写工具。',
+  }),
 }
 
 async function scan() {

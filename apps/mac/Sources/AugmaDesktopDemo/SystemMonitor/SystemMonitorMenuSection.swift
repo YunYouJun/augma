@@ -16,6 +16,7 @@ struct SystemMonitorMenuSection: View {
         }
         .font(.headline)
         Spacer()
+        Button("清理与空间…", action: openMonitor)
         Button("查看详情", action: openMonitor)
       }
       if !store.enabled {

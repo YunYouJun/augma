@@ -4,22 +4,44 @@ import Foundation
 /// A window-owned, nonpersistent scan. Closing or changing scope cancels work and rejects late callbacks.
 @MainActor
 final class DiskUsageStore: ObservableObject {
-  @Published private(set) var snapshot: DiskUsageSnapshot?
+  @Published private(set) var snapshot: DiskUsageSnapshot? {
+    didSet { recomputeRankings() }
+  }
   @Published private(set) var scanning = false
   @Published private(set) var progress = DiskUsageProgress()
   @Published private(set) var feedback = ""
   @Published private(set) var root: URL?
-  @Published private(set) var focusedPath: String?
-  @Published var metric: DiskUsageMetric = .allocated
+  @Published private(set) var focusedPath: String? {
+    didSet { recomputeRankings() }
+  }
+  @Published var metric: DiskUsageMetric = .allocated {
+    didSet { recomputeRankings() }
+  }
+  @Published private(set) var focusedNode: DiskUsageNode?
+  @Published private(set) var topChildren: [DiskUsageNode] = []
+  @Published private(set) var largestDirectories: [DiskUsageNode] = []
+  @Published private(set) var largestFiles: [DiskUsageNode] = []
   private let scanner: any DiskUsageScanning
   private var request: Task<Void, Never>?
   private var generation = UUID()
 
   init(scanner: any DiskUsageScanning = DiskUsageScanner()) { self.scanner = scanner }
 
-  var focusedNode: DiskUsageNode? {
-    guard let snapshot else { return nil }
-    return focusedPath.flatMap { snapshot.root.find($0) } ?? snapshot.root
+  private func recomputeRankings() {
+    guard let snapshot else {
+      focusedNode = nil
+      topChildren = []
+      largestDirectories = []
+      largestFiles = []
+      return
+    }
+    let node = focusedPath.flatMap { snapshot.root.find($0) } ?? snapshot.root
+    focusedNode = node
+    topChildren = Array(node.children.sorted {
+      $0.bytes(metric) == $1.bytes(metric) ? $0.id < $1.id : $0.bytes(metric) > $1.bytes(metric)
+    }.prefix(20))
+    largestDirectories = node.largestDirectories(metric: metric)
+    largestFiles = node.largestFiles(metric: metric)
   }
 
   func start(_ url: URL) {

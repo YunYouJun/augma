@@ -138,6 +138,60 @@ enum AXExternalToolRegistry {
       descriptors.append(AXExternalToolDescriptor(tool: tool, contractElement: element))
     }
 
+    let emptyObjectSchema: Value = .object([
+      "type": .string("object"),
+      "properties": .object([:]),
+      "additionalProperties": .bool(false),
+    ])
+
+    descriptors.append(
+      AXExternalToolDescriptor(
+        tool: Tool(
+          name: "cleanup_capabilities",
+          description: "Inspect available native and external cleanup capabilities (read-only; never executes deletion).",
+          inputSchema: emptyObjectSchema,
+          annotations: .init(readOnlyHint: true, openWorldHint: false)
+        ),
+        contractElement: nil
+      )
+    )
+
+    descriptors.append(
+      AXExternalToolDescriptor(
+        tool: Tool(
+          name: "cleanup_scan",
+          description: "Run a read-only native cleanup scan and return anonymous candidate summaries without exposing raw paths.",
+          inputSchema: emptyObjectSchema,
+          annotations: .init(readOnlyHint: true, openWorldHint: false)
+        ),
+        contractElement: nil
+      )
+    )
+
+    let cleanupPlanSchema: Value = .object([
+      "type": .string("object"),
+      "properties": .object([
+        "scanID": .object(["type": .string("string")]),
+        "candidateIDs": .object([
+          "type": .string("array"),
+          "items": .object(["type": .string("string")]),
+        ]),
+      ]),
+      "required": .array([.string("scanID"), .string("candidateIDs")]),
+      "additionalProperties": .bool(false),
+    ])
+    descriptors.append(
+      AXExternalToolDescriptor(
+        tool: Tool(
+          name: "cleanup_plan",
+          description: "Prepare a read-only dry-run cleanup plan from a cleanup_scan ID and selected candidate IDs. Execution requires native UI approval.",
+          inputSchema: cleanupPlanSchema,
+          annotations: .init(readOnlyHint: true, openWorldHint: false)
+        ),
+        contractElement: nil
+      )
+    )
+
     return descriptors
   }
 }
@@ -156,6 +210,8 @@ final class ExternalAXMCPServer: ObservableObject {
   var activeModelProvider: (@MainActor () -> NativeDemoModel?)?
   var toggleLayoutHandler: (@MainActor () -> Void)?
   var openTodosHandler: (@MainActor () -> Void)?
+  var cleanupCapabilitiesProvider: (@Sendable () async -> [CleanupEngineCapabilities])?
+  var cleanupEngine: (any CleanupEngine)?
 
   private let catalogOverride: AXContractCatalog?
   private var host: LoopbackMCPServerHost?
@@ -167,12 +223,16 @@ final class ExternalAXMCPServer: ObservableObject {
     observeLifecycle: Bool = true,
     activeModelProvider: (@MainActor () -> NativeDemoModel?)? = nil,
     toggleLayoutHandler: (@MainActor () -> Void)? = nil,
-    openTodosHandler: (@MainActor () -> Void)? = nil
+    openTodosHandler: (@MainActor () -> Void)? = nil,
+    cleanupCapabilitiesProvider: (@Sendable () async -> [CleanupEngineCapabilities])? = nil,
+    cleanupEngine: (any CleanupEngine)? = nil
   ) {
     self.catalogOverride = catalog
     self.activeModelProvider = activeModelProvider
     self.toggleLayoutHandler = toggleLayoutHandler
     self.openTodosHandler = openTodosHandler
+    self.cleanupCapabilitiesProvider = cleanupCapabilitiesProvider
+    self.cleanupEngine = cleanupEngine
     if observeLifecycle {
       NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)
         .receive(on: RunLoop.main)
@@ -201,18 +261,16 @@ final class ExternalAXMCPServer: ObservableObject {
           .init(tools: tools)
         },
         callTool: { [weak self] params in
-          await MainActor.run {
-            guard let self else {
-              return CallTool.Result(content: [.text(text: "External AX MCP server stopped.", annotations: nil, _meta: nil)], isError: true)
-            }
-            return self.handleToolCall(
-              name: params.name,
-              arguments: params.arguments ?? [:],
-              byName: byName,
-              catalog: catalog,
-              expectedGeneration: activeToken
-            )
+          guard let self else {
+            return CallTool.Result(content: [.text(text: "External AX MCP server stopped.", annotations: nil, _meta: nil)], isError: true)
           }
+          return await self.handleToolCall(
+            name: params.name,
+            arguments: params.arguments ?? [:],
+            byName: byName,
+            catalog: catalog,
+            expectedGeneration: activeToken
+          )
         }
       )
       host = newHost
@@ -262,12 +320,9 @@ final class ExternalAXMCPServer: ObservableObject {
     byName: [String: AXExternalToolDescriptor],
     catalog: AXContractCatalog,
     expectedGeneration: Int
-  ) -> CallTool.Result {
+  ) async -> CallTool.Result {
     guard isRunning, sessionGeneration == expectedGeneration else {
       return errorResult("External AX MCP session was stopped or revoked.")
-    }
-    guard let model = activeModelProvider?() else {
-      return errorResult("No active Augma main window is available.")
     }
     guard let descriptor = byName[name] else {
       return errorResult("Unknown or unexposed AX tool: \(name)")
@@ -276,7 +331,103 @@ final class ExternalAXMCPServer: ObservableObject {
     do {
       let jsonString: String
       switch name {
+      case "cleanup_capabilities":
+        guard arguments.isEmpty else {
+          return errorResult("cleanup_capabilities does not accept arguments.")
+        }
+        let capabilities: [CleanupEngineCapabilities]
+        if let cleanupCapabilitiesProvider {
+          capabilities = await cleanupCapabilitiesProvider()
+        } else {
+          let engine = resolvedCleanupEngine()
+          capabilities = [await engine.capabilities()]
+        }
+        guard isRunning, sessionGeneration == expectedGeneration else {
+          return errorResult("External AX MCP session was stopped or revoked.")
+        }
+        let payload = MCPCleanupCapabilitiesResponse(capabilities: capabilities)
+        jsonString = String(decoding: try Self.cleanupEncoder.encode(payload), as: UTF8.self)
+
+      case "cleanup_scan":
+        guard arguments.isEmpty else {
+          return errorResult("cleanup_scan does not accept arguments.")
+        }
+        let engine = resolvedCleanupEngine()
+        let report = try await engine.scan()
+        guard isRunning, sessionGeneration == expectedGeneration else {
+          return errorResult("External AX MCP session was stopped or revoked.")
+        }
+        let payload = MCPCleanupScanResponse(
+          scanID: report.scanID.uuidString,
+          engineID: report.engineID,
+          scannedAt: report.scannedAt,
+          incomplete: report.incomplete,
+          totalBytes: report.items.reduce(0) { $0 + $1.bytes },
+          sourceSummaries: report.sourceSummaries,
+          candidates: report.items.map { item in
+            MCPCleanupCandidateSummary(
+              id: item.id.uuidString,
+              sourceID: item.sourceID,
+              category: item.category,
+              bytes: item.bytes,
+              actionKind: item.actionKind,
+              ageDays: item.ageDays,
+              reason: item.reason,
+              rebuildCost: item.rebuildCost
+            )
+          }
+        )
+        jsonString = String(decoding: try Self.cleanupEncoder.encode(payload), as: UTF8.self)
+
+      case "cleanup_plan":
+        guard Set(arguments.keys) == ["scanID", "candidateIDs"],
+              let rawScanID = arguments["scanID"]?.stringValue,
+              let scanID = UUID(uuidString: rawScanID),
+              let rawCandidates = arguments["candidateIDs"]?.arrayValue
+        else {
+          return errorResult("cleanup_plan requires 'scanID' (UUID string) and 'candidateIDs' (UUID string array).")
+        }
+        var selectedIDs: Set<UUID> = []
+        for entry in rawCandidates {
+          guard let rawID = entry.stringValue, let uuid = UUID(uuidString: rawID) else {
+            return errorResult("All entries in candidateIDs must be valid UUID strings.")
+          }
+          selectedIDs.insert(uuid)
+        }
+        let engine = resolvedCleanupEngine()
+        let plan = try await engine.prepare(scanID: scanID, selectedIDs: selectedIDs)
+        guard isRunning, sessionGeneration == expectedGeneration else {
+          return errorResult("External AX MCP session was stopped or revoked.")
+        }
+        let payload = MCPCleanupPlanResponse(
+          planID: plan.id.uuidString,
+          scanID: plan.scanID.uuidString,
+          engineID: plan.engineID,
+          createdAt: plan.createdAt,
+          expiresAt: plan.expiresAt,
+          incomplete: plan.incomplete,
+          totalEstimatedBytes: plan.totalEstimatedBytes,
+          requiresNativeUIApproval: true,
+          sourceSummaries: plan.sourceSummaries,
+          items: plan.items.map { item in
+            MCPCleanupPlanItemSummary(
+              id: item.id.uuidString,
+              sourceID: item.sourceID,
+              category: item.category,
+              bytes: item.bytes,
+              actionKind: item.actionKind,
+              ageDays: item.ageDays,
+              reason: item.reason,
+              rebuildCost: item.rebuildCost
+            )
+          }
+        )
+        jsonString = String(decoding: try Self.cleanupEncoder.encode(payload), as: UTF8.self)
+
       case "ax_snapshot":
+        guard let model = activeModelProvider?() else {
+          return errorResult("No active Augma main window is available.")
+        }
         guard Set(arguments.keys).isSubset(of: ["scene"]) else {
           return errorResult("Unexpected arguments for ax_snapshot.")
         }
@@ -293,6 +444,9 @@ final class ExternalAXMCPServer: ObservableObject {
         jsonString = String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self)
 
       case "ax_read":
+        guard let model = activeModelProvider?() else {
+          return errorResult("No active Augma main window is available.")
+        }
         guard Set(arguments.keys) == ["id"], let id = arguments["id"]?.stringValue, !id.isEmpty else {
           return errorResult("ax_read requires a non-empty string 'id'.")
         }
@@ -302,6 +456,9 @@ final class ExternalAXMCPServer: ObservableObject {
         jsonString = String(decoding: try JSONEncoder().encode(element), as: UTF8.self)
 
       default:
+        guard let model = activeModelProvider?() else {
+          return errorResult("No active Augma main window is available.")
+        }
         guard let contractElement = descriptor.contractElement,
               AXExternalToolRegistry.isSafeV1WriteElement(contractElement) else {
           return errorResult("Tool '\(name)' is not permitted for execution.")
@@ -496,11 +653,75 @@ final class ExternalAXMCPServer: ObservableObject {
     return String(decoding: try JSONEncoder().encode(payload), as: UTF8.self)
   }
 
+  private func resolvedCleanupEngine() -> any CleanupEngine {
+    if let cleanupEngine {
+      return cleanupEngine
+    }
+    let fallback = NativeFileCleanupEngine()
+    cleanupEngine = fallback
+    return fallback
+  }
+
+  private static let cleanupEncoder: JSONEncoder = {
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    return encoder
+  }()
+
   private func errorResult(_ message: String) -> CallTool.Result {
     CallTool.Result(
       content: [.text(text: message, annotations: nil, _meta: nil)],
       isError: true
     )
+  }
+
+  private struct MCPCleanupCapabilitiesResponse: Encodable {
+    let capabilities: [CleanupEngineCapabilities]
+  }
+
+  private struct MCPCleanupCandidateSummary: Encodable {
+    let id: String
+    let sourceID: String
+    let category: String
+    let bytes: UInt64
+    let actionKind: CleanupActionKind
+    let ageDays: Int?
+    let reason: String
+    let rebuildCost: String
+  }
+
+  private struct MCPCleanupScanResponse: Encodable {
+    let scanID: String
+    let engineID: String
+    let scannedAt: Date
+    let incomplete: Bool
+    let totalBytes: UInt64
+    let sourceSummaries: [CleanupSourceSummary]
+    let candidates: [MCPCleanupCandidateSummary]
+  }
+
+  private struct MCPCleanupPlanItemSummary: Encodable {
+    let id: String
+    let sourceID: String
+    let category: String
+    let bytes: UInt64
+    let actionKind: CleanupActionKind
+    let ageDays: Int?
+    let reason: String
+    let rebuildCost: String
+  }
+
+  private struct MCPCleanupPlanResponse: Encodable {
+    let planID: String
+    let scanID: String
+    let engineID: String
+    let createdAt: Date
+    let expiresAt: Date
+    let incomplete: Bool
+    let totalEstimatedBytes: UInt64
+    let requiresNativeUIApproval: Bool
+    let sourceSummaries: [CleanupSourceSummary]
+    let items: [MCPCleanupPlanItemSummary]
   }
 
   private struct AXActionOutcome: Encodable {

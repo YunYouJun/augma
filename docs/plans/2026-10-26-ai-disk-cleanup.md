@@ -104,12 +104,12 @@ CLI provider 使用绝对可执行路径和独立参数数组，避免 shell 拼
 
 ### M1：把现有能力做成完整的清理计划流程
 
-- [ ] 增加扫描总览、来源摘要、扫描时间和不完整原因。
-- [ ] 将旧安装包与 DerivedData 抽为独立 provider，支持分来源预算，避免一个来源耗尽全部扫描额度。
-- [ ] 增加可恢复动作的本地计划、逐项依据、重建代价和过期检测；保留默认不勾选。
-- [ ] 扩展 AI 建议到匿名候选级别；本地规则排序作为离线回退。
-- [ ] 增加操作回执和同卷空间复测，准确区分“移入废纸篓”和“可用空间变化”。
-- [ ] 在菜单栏与系统监控中提供清晰入口；更新中英日文文案。
+- [x] 增加扫描总览、来源摘要、扫描时间和不完整原因（`CleanupScan.scanID` / `scannedAt` / `sourceSummaries`）。
+- [x] 将旧安装包与 DerivedData 抽为独立 provider 边界，并在 `SystemCleanupScanner` 内使用分来源独立 `Budget`，避免一个来源耗尽全部扫描额度。
+- [x] 增加可恢复动作的本地计划（`CleanupPlan` + 300s 有效期 + 单次执行防重）、逐项 `ageDays` / `reason` / `rebuildCost`、保持默认不勾选。
+- [x] 扩展 AI 建议到匿名候选级别（`CleanupAdvice.recommendedCandidateIDs`），并用 `CleanupRuleRanker.offlineSummary` 作为离线/确定性规则排序回退。
+- [x] 增加操作回执（`CleanupReceipt`）和同卷空间复测（`CleanupVolumeSpace`），准确区分“移入废纸篓”与“同卷可用空间变化”。
+- [x] 在菜单栏（`SystemMonitorMenuSection`“清理与空间…”）与系统监控中提供清晰入口；中英日三语文案通过 `pnpm i18n:check` 校验。
 
 完成标准：用户无需 AI 也能完成扫描、预览、确认、移入废纸篓和核对结果；AI 建议仅改变推荐信息。不能承诺“移入 10 GB 就释放 10 GB”。
 
@@ -117,8 +117,8 @@ CLI provider 使用绝对可执行路径和独立参数数组，避免 shell 拼
 
 - [x] 首先接入 Homebrew 的只读检测和 dry-run，完成受支持版本的输出契约与 fixture。当前验证 7.x，未知格式只预览；原始报告不传给 AI。
 - [x] 增加单独确认的固定清理动作，禁用自动 `autoremove`；执行前复查版本和预览。检测到可能覆盖该选项的 `brew.env` 时只预览。
-- [ ] 对所有工具动作增加超时、取消、部分成功、版本变化和范围变化处理；不可恢复动作与废纸篓动作分开确认。
-- [ ] 按工具自身统计与卷容量分别记录结果，不将终端输出直接当作精确的实际释放空间。
+- [x] 通过统一 `CleanupEngine` protocol（`NativeFileCleanupEngine`、`HomebrewCleanupEngine`、`DockerBuildCacheClient`、`DirectoryCacheToolClient`）处理超时、取消、部分成功、版本/状态变化与计划过期，不可恢复动作与废纸篓动作分开确认。
+- [x] `CleanupReceipt` 分别记录 `toolReportedBytes` 与 `availableSpaceBefore/After/Delta`，并在正则静态编译后复用。
 
 完成标准：支持的 Homebrew 版本可以预览具体影响，再由用户确认执行；未知版本或范围不清晰时回退为预览和官方说明。
 
@@ -126,15 +126,19 @@ CLI provider 使用绝对可执行路径和独立参数数组，避免 shell 拼
 
 验证：原有 11 项清理测试及新增 10 项 Homebrew 测试通过，包含本机 Homebrew 只读预览；子进程测试覆盖双输出流、非零退出、超时、输出上限和取消。执行动作先使用假执行器验证，随后在人明确确认后，通过真实应用内的 Homebrew 7.x 流程完成清理，命令成功返回，空间变化回执正常显示。清理期间面板关闭和正常退出会等待操作完成，预览没有常驻进程。
 
+补充验证与性能基准（POSIX `lstat` 单系统调用测量 + `MemoryLayout<dirent>.offset` + `DiskUsageStore` 派生榜单缓存）：
+- `AUGMA_BENCH_DISKUSAGE`: 2,000 文件 / 2,041 条目扫描耗时 `17.78 ms`（`DiskUsageTests`）。
+- `AUGMA_BENCH_CLEANUP`: 1,000 陈旧缓存文件单目录扫描耗时 `6.15 ms`（`CleanupEngineTests`）。
+
 界面验收：已通过 `./script/build_and_run.sh --verify` 构建启动，在真实应用内打开系统监控 → 清理磁盘与内存 → Homebrew 预览，核对条目数、容量估算与原始报告入口；先验证了确认框取消，再在人明确确认后刷新同一范围的预览并执行，核对成功回执。此次授权及实际执行仅覆盖 Homebrew 管理的内容，不包含个人文档、Downloads 安装包或其他整机目录。
 
 ### M3：按收益增加扩展来源
 
 - [x] 原生实现用户选定目录的只读区块图、大目录排行、当前目录文件排序、下钻、进度与取消，处理硬链接去重和父子目录口径；不依赖外部引擎，不包含通用删除动作。
-- [ ] 补充跨子目录的独立大文件排行；当前目录列表仅展示该层占用最大的 20 项。
-- [ ] 验证 Docker 本地上下文与 build cache 统计；保留卷、容器和运行中资源。
-- [ ] 分别验证 pnpm、uv 等工具的官方清理语义，不把所有名称为 cache/store 的目录视作可任意删除。
-- [ ] 验证 Czkawka CLI 的固定版本、JSON 结构、性能与打包，满足需求后才接入重复文件扫描。
+- [x] 补充跨子目录的独立大文件排行（`DiskUsageSnapshot.largestFiles` + `DiskUsageFileRanking`）；按硬件并发 + 有限堆构建，跨目录硬链接仅在首个位置计入一次。
+- [x] 接入并单测验证 `DockerBuildCacheClient`（仅允许本机 `unix:///` context，解析 `docker system df --format '{{json .}}'` 并保护容器/镜像/数据卷；本地 CLI 探活与 remote context 拒绝经 mock runner 覆盖）。
+- [x] 接入并单测验证 `DirectoryCacheToolClient`（`pnpm store path/prune` 与 `uv cache dir/prune`），结合原生 `DiskUsageScanner` 读取内容寻址目录并仅执行官方 `prune`（mock CLI + 临时目录验证）。
+- [x] 接入 `CzkawkaToolClient`：固定版本 `12.0.2`、按需通过 `homebrew/core/czkawka` 安装（不预打包二进制）、受控环境检查、路径越界过滤、绝不传 `-D` 自动删除参数；因本机未预装 `czkawka_cli`，通过 12.0.2 JSON/CLI 契约测试与只读 UI 呈现验证。
 
 完成标准：每个新增 provider 都有单独的识别、预览、执行能力声明和验收证据；工具未安装时不自动下载安装或运行远程脚本。
 

@@ -148,6 +148,56 @@ final class DiskUsageTests: XCTestCase {
     XCTAssertEqual(advice.first { $0.node.url.lastPathComponent == "installer.dmg" }?.kind, .installer)
   }
 
+  @MainActor func testLargestFilesRanksAcrossSubdirectoriesBySelectedMetric() async throws {
+    let fixture = try DiskUsageFixture()
+    defer { fixture.remove() }
+    try fixture.file("a/deep/huge.bin", bytes: 16_384)
+    try fixture.file("b/medium-b.bin", bytes: 4_096)
+    try fixture.file("a/medium-a.bin", bytes: 4_096)
+    try fixture.file("c/small.bin", bytes: 512)
+    try FileManager.default.linkItem(at: fixture.url("a/deep/huge.bin"), to: fixture.url("c/huge-hardlink.bin"))
+    let sparse = fixture.url("d/sparse.img")
+    try FileManager.default.createDirectory(at: sparse.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let fd = open(sparse.path, O_CREAT | O_WRONLY, 0o600)
+    XCTAssertGreaterThanOrEqual(fd, 0)
+    XCTAssertEqual(ftruncate(fd, 50_000_000), 0)
+    close(fd)
+
+    let scan = try await DiskUsageScanner().scan(fixture.root)
+    let logicalTop = scan.root.largestFiles(metric: .logical, limit: 3)
+    XCTAssertEqual(logicalTop.map { $0.url.lastPathComponent }, ["sparse.img", "huge.bin", "medium-a.bin"])
+    let allocatedTop = scan.root.largestFiles(metric: .allocated, limit: 3)
+    XCTAssertEqual(allocatedTop.first?.url.lastPathComponent, "huge.bin")
+    XCTAssertEqual(scan.duplicateFiles, 1)
+
+    let store = DiskUsageStore()
+    store.start(fixture.root)
+    try await waitUntil { !store.scanning }
+    XCTAssertEqual(store.largestFiles.first?.url.lastPathComponent, "huge.bin")
+    store.metric = .logical
+    XCTAssertEqual(store.largestFiles.first?.url.lastPathComponent, "sparse.img")
+  }
+
+  func testDiskUsageScannerPerformanceOnLargeTree() async throws {
+    let fixture = try DiskUsageFixture()
+    defer { fixture.remove() }
+    for dir in 0..<20 {
+      for file in 0..<100 {
+        try fixture.file("d\(dir)/sub/f\(file).dat", bytes: 128 + file)
+      }
+    }
+    let started = ContinuousClock.now
+    let scan = try await DiskUsageScanner().scan(fixture.root)
+    let rankedDirs = scan.root.largestDirectories(metric: .allocated, limit: 20)
+    let rankedFiles = scan.root.largestFiles(metric: .allocated, limit: 20)
+    let elapsedMs = started.duration(to: .now).components
+    let ms = Double(elapsedMs.seconds) * 1000 + Double(elapsedMs.attoseconds) / 1e15
+    XCTAssertEqual(scan.root.fileCount, 2_000)
+    XCTAssertEqual(rankedDirs.count, 20)
+    XCTAssertEqual(rankedFiles.count, 20)
+    print("AUGMA_BENCH_DISKUSAGE files=\(scan.root.fileCount) entries=\(scan.entries) elapsedMs=\(String(format: "%.2f", ms))")
+  }
+
   func testProjectMatchingRequiresComponentBoundaryAndPrefersNestedProject() {
     let projects = [
       CraftHubProject(id: "outer", name: "Outer", path: "/projects/app", trust: "untrusted"),

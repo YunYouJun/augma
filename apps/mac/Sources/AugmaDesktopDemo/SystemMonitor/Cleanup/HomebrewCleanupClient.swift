@@ -17,6 +17,7 @@ struct HomebrewCleanupReceipt: Sendable {
   let succeeded: Bool
   let report: String
   let availableSpaceChange: Int64?
+  var toolReportedBytes: UInt64? = nil
 }
 
 /// Homebrew owns deletion. Paths printed by dry-run are never turned into file operations.
@@ -41,6 +42,12 @@ actor HomebrewCleanupClient {
   private let controlledEnvironment: @Sendable () -> Bool
   private var current: HomebrewCleanupPreview?
   private var busy = false
+  private static let estimateRegex = try! NSRegularExpression(
+    pattern: #"^==> This operation would free approximately ([0-9]+(?:\.[0-9]+)?)([KMGT]?B) of disk space\.$"#
+  )
+  private static let cleanupFreedRegex = try! NSRegularExpression(
+    pattern: #"^==> Removing .*|freed approximately ([0-9]+(?:\.[0-9]+)?)([KMGT]?B)"#
+  )
 
   init(executable: URL? = HomebrewCleanupClient.installedExecutable(),
        run: @escaping Run = { executable, arguments in
@@ -109,8 +116,11 @@ actor HomebrewCleanupClient {
     let result = try await run(executable, ["cleanup"])
     let after = await capacity()
     // The shared volume can also change because other apps are writing.
-    return HomebrewCleanupReceipt(succeeded: result.status == 0, report: Self.report(result),
-                                  availableSpaceChange: before.flatMap { old in after.map { $0 - old } })
+    let combinedReport = Self.report(result)
+    let toolBytes = Self.parseReportedBytes(from: combinedReport)
+    return HomebrewCleanupReceipt(succeeded: result.status == 0, report: combinedReport,
+                                  availableSpaceChange: before.flatMap { old in after.map { $0 - old } },
+                                  toolReportedBytes: toolBytes)
   }
 
   private func capturePreview() async throws -> HomebrewCleanupPreview {
@@ -127,17 +137,7 @@ actor HomebrewCleanupClient {
   static func parse(version: String, result: CleanupCommandResult, controlledEnvironment: Bool = true) -> HomebrewCleanupPreview {
     let lines = result.output.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
     let items = lines.filter { $0.hasPrefix("Would remove:") || $0.hasPrefix("Would remove (") || $0.hasPrefix("Would prune ") }
-    let estimate = lines.compactMap { line -> UInt64? in
-      let pattern = #"^==> This operation would free approximately ([0-9]+(?:\.[0-9]+)?)([KMGT]?B) of disk space\.$"#
-      guard let regex = try? NSRegularExpression(pattern: pattern),
-            let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
-            let numberRange = Range(match.range(at: 1), in: line), let unitRange = Range(match.range(at: 2), in: line),
-            let value = Double(line[numberRange]),
-            let power = ["B": 0.0, "KB": 1, "MB": 2, "GB": 3, "TB": 4][String(line[unitRange])] else { return nil }
-      // Homebrew Formatter.disk_usage_readable uses decimal units.
-      let bytes = value * pow(1000, power)
-      return bytes.isFinite && bytes >= 0 && bytes < Double(UInt64.max) ? UInt64(bytes) : nil
-    }.first
+    let estimate = lines.compactMap { parseByteLine($0, regex: Self.estimateRegex) }.first
     let recognized = lines.allSatisfy { items.contains($0) || $0.hasPrefix("==> This operation would free approximately ") }
     let supported = version.range(of: #"^Homebrew 7\.\d+\.\d+$"#, options: .regularExpression) != nil
     let restriction: String? = !controlledEnvironment
@@ -149,6 +149,28 @@ actor HomebrewCleanupClient {
     return HomebrewCleanupPreview(id: UUID(), version: version, report: report(result), itemCount: items.count,
       estimatedBytes: estimate, canExecute: restriction == nil && !items.isEmpty, executionRestriction: restriction,
       createdAt: .now, fingerprint: fingerprint)
+  }
+
+  private static func parseReportedBytes(from report: String) -> UInt64? {
+    for line in report.split(separator: "\n").map(String.init) {
+      if let bytes = parseByteLine(line, regex: estimateRegex) ?? parseByteLine(line, regex: cleanupFreedRegex) {
+        return bytes
+      }
+    }
+    return nil
+  }
+
+  private static func parseByteLine(_ line: String, regex: NSRegularExpression) -> UInt64? {
+    guard let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+          let numberRange = Range(match.range(at: 1), in: line),
+          let unitRange = Range(match.range(at: 2), in: line),
+          let value = Double(line[numberRange]),
+          let power = ["B": 0.0, "KB": 1, "MB": 2, "GB": 3, "TB": 4][String(line[unitRange])] else {
+      return nil
+    }
+    // Homebrew Formatter.disk_usage_readable uses decimal units.
+    let bytes = value * pow(1000, power)
+    return bytes.isFinite && bytes >= 0 && bytes < Double(UInt64.max) ? UInt64(bytes) : nil
   }
 
   private static func report(_ result: CleanupCommandResult) -> String {

@@ -26,14 +26,14 @@ actor DiskUsageScanner: DiskUsageScanning {
       else { omittedIssues += 1 }
     }
 
-    mutating func consume(_ url: URL) throws -> Bool {
+    mutating func consume(_ makeURL: () -> URL) throws -> Bool {
       try Task.checkCancellation()
       guard !stopped else { return false }
       if remaining <= 0 {
-        issue(url, .entryLimit); stopped = true; return false
+        issue(makeURL(), .entryLimit); stopped = true; return false
       }
       if ContinuousClock.now >= deadline {
-        issue(url, .timeLimit); stopped = true; return false
+        issue(makeURL(), .timeLimit); stopped = true; return false
       }
       remaining -= 1
       progress.entries += 1
@@ -83,10 +83,11 @@ actor DiskUsageScanner: DiskUsageScanning {
     }
     defer { closedir(directory) }
     var node = DiskUsageNode(url: url, isDirectory: true)
-    guard try state.consume(url) else { node.incomplete = true; return node }
+    guard try state.consume({ url }) else { node.incomplete = true; return node }
     guard depth < maximumDepth else {
       state.issue(url, .depthLimit); node.incomplete = true; return node
     }
+    let nameOffset = MemoryLayout<dirent>.offset(of: \.d_name)!
     while true {
       try Task.checkCancellation()
       errno = 0
@@ -94,27 +95,25 @@ actor DiskUsageScanner: DiskUsageScanning {
         if errno != 0 { state.issue(url, .unreadable); node.incomplete = true }
         break
       }
-      var value = entry.pointee
-      let name = withUnsafePointer(to: &value.d_name) {
-        $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN) + 1) { String(cString: $0) }
-      }
-      if name == "." || name == ".." { continue }
-      let childURL = url.appendingPathComponent(name)
+      let namePtr = UnsafeRawPointer(entry).advanced(by: nameOffset).assumingMemoryBound(to: CChar.self)
+      if namePtr[0] == 46 && (namePtr[1] == 0 || (namePtr[1] == 46 && namePtr[2] == 0)) { continue }
+      let name = String(cString: namePtr)
       // Count every discovered entry, including links and failures, against the same budget.
-      guard try state.consume(childURL) else { node.incomplete = true; break }
+      guard try state.consume({ url.appendingPathComponent(name) }) else { node.incomplete = true; break }
       if state.progress.entries.isMultiple(of: 256) { progress(state.progress) }
       var childInfo = stat()
-      guard fstatat(dirfd(directory), name, &childInfo, AT_SYMLINK_NOFOLLOW) == 0 else {
-        state.issue(childURL, .unreadable); node.incomplete = true; continue
+      guard fstatat(dirfd(directory), namePtr, &childInfo, AT_SYMLINK_NOFOLLOW) == 0 else {
+        state.issue(url.appendingPathComponent(name), .unreadable); node.incomplete = true; continue
       }
       let type = childInfo.st_mode & S_IFMT
       if type == S_IFLNK { state.skippedSymlinks += 1; continue }
       guard childInfo.st_dev == info.st_dev else {
-        state.issue(childURL, .differentVolume); node.incomplete = true; continue
+        state.issue(url.appendingPathComponent(name), .differentVolume); node.incomplete = true; continue
       }
       var child: DiskUsageNode
       if type == S_IFDIR {
-        let childFD = openat(dirfd(directory), name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let childURL = url.appendingPathComponent(name)
+        let childFD = openat(dirfd(directory), namePtr, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         var opened = stat()
         guard childFD >= 0 else {
           state.issue(childURL, .unreadable); node.incomplete = true
@@ -127,11 +126,14 @@ actor DiskUsageScanner: DiskUsageScanning {
         state.remaining += 1; state.progress.entries -= 1
         child = try walk(childURL, descriptor: childFD, info: opened, depth: depth + 1, state: &state, progress: progress)
         var linked = stat()
-        if fstatat(dirfd(directory), name, &linked, AT_SYMLINK_NOFOLLOW) != 0 || !unchanged(opened, linked) {
+        if fstatat(dirfd(directory), namePtr, &linked, AT_SYMLINK_NOFOLLOW) != 0 || !unchanged(opened, linked) {
           state.issue(childURL, .changed); child.incomplete = true
         }
       } else if type == S_IFREG {
-        guard state.files.insert(Identity(childInfo)).inserted else { state.duplicateFiles += 1; continue }
+        if childInfo.st_nlink > 1 {
+          guard state.files.insert(Identity(childInfo)).inserted else { state.duplicateFiles += 1; continue }
+        }
+        let childURL = url.appendingPathComponent(name)
         child = .init(url: childURL, isDirectory: false,
           logicalBytes: UInt64(max(0, childInfo.st_size)), allocatedBytes: UInt64(max(0, childInfo.st_blocks)) * 512,
           fileCount: 1)

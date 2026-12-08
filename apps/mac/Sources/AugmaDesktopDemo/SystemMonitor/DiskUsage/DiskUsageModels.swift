@@ -34,17 +34,66 @@ struct DiskUsageNode: Identifiable, Equatable, Sendable {
   }
 
   func largestDirectories(metric: DiskUsageMetric, limit: Int = 20) -> [Self] {
-    var result: [Self] = []
-    func visit(_ node: Self) {
-      for child in node.children where child.isDirectory {
-        result.append(child)
-        visit(child)
+    Self.topNodes(limit: limit, metric: metric) { emit in
+      func visit(_ node: Self) {
+        for child in node.children where child.isDirectory {
+          emit(child)
+          visit(child)
+        }
+      }
+      visit(self)
+    }
+  }
+
+  func largestFiles(metric: DiskUsageMetric, limit: Int = 20) -> [Self] {
+    Self.topNodes(limit: limit, metric: metric) { emit in
+      func visit(_ node: Self) {
+        for child in node.children {
+          if child.isDirectory {
+            visit(child)
+          } else {
+            emit(child)
+          }
+        }
+      }
+      visit(self)
+    }
+  }
+
+  private static func isHigherRanked(_ lhs: Self, than rhs: Self, metric: DiskUsageMetric) -> Bool {
+    let leftBytes = lhs.bytes(metric)
+    let rightBytes = rhs.bytes(metric)
+    return leftBytes == rightBytes ? lhs.id < rhs.id : leftBytes > rightBytes
+  }
+
+  private static func topNodes(
+    limit: Int,
+    metric: DiskUsageMetric,
+    collect: ((Self) -> Void) -> Void
+  ) -> [Self] {
+    guard limit > 0 else { return [] }
+    var top: [Self] = []
+    top.reserveCapacity(limit + 1)
+    collect { candidate in
+      if top.count == limit, let tail = top.last, !isHigherRanked(candidate, than: tail, metric: metric) {
+        return
+      }
+      var low = 0
+      var high = top.count
+      while low < high {
+        let mid = (low + high) / 2
+        if isHigherRanked(candidate, than: top[mid], metric: metric) {
+          high = mid
+        } else {
+          low = mid + 1
+        }
+      }
+      top.insert(candidate, at: low)
+      if top.count > limit {
+        top.removeLast()
       }
     }
-    visit(self)
-    return Array(result.sorted {
-      $0.bytes(metric) == $1.bytes(metric) ? $0.id < $1.id : $0.bytes(metric) > $1.bytes(metric)
-    }.prefix(limit))
+    return top
   }
 }
 

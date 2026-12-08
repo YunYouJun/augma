@@ -24,6 +24,8 @@ struct ApplicationToolsView: View {
           .font(.callout).foregroundStyle(.secondary)
       }
       moleCard
+      czkawkaCard
+      purgeCard
       cleanupRequest
       if store.isBusy {
         HStack {
@@ -37,6 +39,9 @@ struct ApplicationToolsView: View {
       }
       if !store.feedback.isEmpty { Text(store.feedback).font(.callout).textSelection(.enabled) }
       if !store.error.isEmpty { Text(store.error).font(.callout).foregroundStyle(.red).textSelection(.enabled) }
+      if let report = store.duplicateReport {
+        duplicateReportSection(report)
+      }
       if let plan = store.plan {
         DiskCleanupPlanView(plan: plan, store: store)
         ViewThatFits(in: .horizontal) {
@@ -151,6 +156,108 @@ struct ApplicationToolsView: View {
 
   private var projectLink: some View {
     Link("项目主页", destination: URL(string: "https://github.com/tw93/Mole")!).font(.caption)
+  }
+
+  private var czkawkaCard: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack(alignment: .top, spacing: 12) {
+        Image(systemName: "doc.on.doc").font(.system(size: 28)).foregroundStyle(.orange)
+        VStack(alignment: .leading, spacing: 4) {
+          Text("Czkawka CLI").font(.headline)
+          Text("MIT & CC-BY-4.0 · 按需只读重复文件扫描").font(.caption).foregroundStyle(.secondary)
+          if let version = store.czkawkaInstallation?.version {
+            Text("v" + version).font(.caption.monospaced()).foregroundStyle(.secondary)
+          }
+        }
+        Spacer(minLength: 0)
+      }
+      Text("按需通过 Homebrew 安装命令行版，仅执行只读扫描并在本地分组展示，始终由你手动决定保留哪份。")
+        .font(.callout)
+      HStack(spacing: NativePageLayout.itemSpacing) {
+        if store.czkawkaInstallation?.version != nil {
+          Button("扫描重复文件（只读）", systemImage: "doc.text.magnifyingglass") {
+            store.scanDuplicates()
+          }
+          .disabled(store.isBusy || store.czkawkaInstallation?.supported != true)
+          .accessibilityIdentifier("market-czkawka-scan")
+        } else {
+          Button("安装 Czkawka CLI", systemImage: "arrow.down.circle") {
+            store.installCzkawka()
+          }
+          .disabled(store.isBusy || store.czkawkaInstallation?.homebrewAvailable != true)
+          .accessibilityIdentifier("market-czkawka-install")
+        }
+        Spacer(minLength: 0)
+        Link("项目主页", destination: URL(string: "https://github.com/qarmin/czkawka")!).font(.caption)
+      }
+    }
+    .nativeCard()
+  }
+
+  private var purgeCard: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack(alignment: .top, spacing: 12) {
+        Image(systemName: "app.badge.checkmark").font(.system(size: 28)).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 4) {
+          Text("Purge").font(.headline)
+          Text("MIT · 独立原生应用（仅启动入口，无 CLI/MCP 契约）").font(.caption).foregroundStyle(.secondary)
+          if let version = store.purgeInstallation?.version {
+            Text("v" + version).font(.caption.monospaced()).foregroundStyle(.secondary)
+          }
+        }
+        Spacer(minLength: 0)
+      }
+      Text("已审阅其 MIT 源码与保护边界；因上游暂无公开 CLI/JSON 契约，Augma 仅检测本机安装并提供打开入口。")
+        .font(.callout)
+      HStack {
+        Button(store.purgeInstallation?.installed == true ? "打开 Purge" : "查看 Purge 仓库", systemImage: "arrow.up.forward.app") {
+          store.openPurge()
+        }
+        .accessibilityIdentifier("market-purge-open")
+        Spacer(minLength: 0)
+      }
+    }
+    .nativeCard()
+  }
+
+  private func duplicateReportSection(_ report: CzkawkaDuplicateReport) -> some View {
+    GroupBox {
+      VStack(alignment: .leading, spacing: 10) {
+        Text(String(format: String(appLocalized: "共发现 %1$lld 组重复文件（%2$lld 个文件），预计潜在重叠 %3$@。"),
+                    Int64(report.groups.count), Int64(report.totalDuplicateFiles),
+                    SystemMetricFormat.bytes(report.totalPotentialSavings)))
+          .font(.callout.weight(.medium))
+        if report.groups.isEmpty {
+          Text("所选目录下未发现重复文件。").foregroundStyle(.secondary)
+        }
+        ForEach(report.groups) { group in
+          VStack(alignment: .leading, spacing: 4) {
+            Text(String(format: String(appLocalized: "%1$lld 份 · 每份 %2$@"),
+                        Int64(group.files.count), SystemMetricFormat.bytes(group.fileSize)))
+              .font(.caption.weight(.semibold))
+            ForEach(group.files, id: \.path) { url in
+              HStack {
+                Text(url.path)
+                  .font(.caption2.monospaced())
+                  .lineLimit(1)
+                  .truncationMode(.middle)
+                Spacer()
+                Button("在 Finder 中显示", systemImage: "folder") {
+                  NSWorkspace.shared.activateFileViewerSelecting([url])
+                }
+                .labelStyle(.iconOnly)
+                .controlSize(.mini)
+              }
+            }
+          }
+          .padding(.vertical, 2)
+        }
+      }
+      .padding(NativePageLayout.itemSpacing)
+      .frame(maxWidth: .infinity, alignment: .leading)
+    } label: {
+      Label("重复文件扫描结果（只读）", systemImage: "doc.on.doc").font(.headline)
+    }
   }
 
   private var cleanupRequest: some View {

@@ -9,6 +9,9 @@ final class ApplicationMarketStore: ObservableObject {
   let library = ApplicationLibraryStore()
   @Published private(set) var phase: Phase = .idle
   @Published private(set) var installation: MoleInstallation?
+  @Published private(set) var czkawkaInstallation: CzkawkaInstallation?
+  @Published private(set) var duplicateReport: CzkawkaDuplicateReport?
+  @Published private(set) var purgeInstallation: PurgeInstallation?
   @Published private(set) var plan: DiskCleanupPlan?
   @Published private(set) var feedback = ""
   @Published private(set) var error = ""
@@ -16,6 +19,8 @@ final class ApplicationMarketStore: ObservableObject {
   @Published var scope: URL
   @Published var selection: Set<UUID> = []
   private let mole: any MoleToolProviding
+  private let czkawka: any CzkawkaToolProviding
+  private let purge: PurgeToolClient
   private let scanner: SystemCleanupScanner
   private let completion: NativeAssistantStore.Completion?
   private let runtimeOwner = UUID()
@@ -28,10 +33,13 @@ final class ApplicationMarketStore: ObservableObject {
   var isMutating: Bool { phase == .installing || phase == .cleaning }
   var selectedCandidates: [CleanupCandidate] { plan?.candidates.filter { selection.contains($0.id) } ?? [] }
 
-  init(mole: any MoleToolProviding = MoleToolClient(), scanner: SystemCleanupScanner = SystemCleanupScanner(),
+  init(mole: any MoleToolProviding = MoleToolClient(),
+       czkawka: any CzkawkaToolProviding = CzkawkaToolClient(),
+       purge: PurgeToolClient = PurgeToolClient(),
+       scanner: SystemCleanupScanner = SystemCleanupScanner(),
        scope: URL = FileManager.default.homeDirectoryForCurrentUser,
        completion: NativeAssistantStore.Completion? = nil) {
-    self.mole = mole; self.scanner = scanner; self.scope = scope; self.completion = completion
+    self.mole = mole; self.czkawka = czkawka; self.purge = purge; self.scanner = scanner; self.scope = scope; self.completion = completion
   }
 
   func activate(_ observer: UUID) {
@@ -49,11 +57,18 @@ final class ApplicationMarketStore: ObservableObject {
     guard !isBusy else { return }
     phase = .checking; error = ""
     let token = generation
-    request = Task { [weak self, mole] in
+    request = Task { [weak self, mole, czkawka, purge] in
       do {
-        let result = try await mole.inspect()
+        async let moleResult = mole.inspect()
+        async let czkawkaResult = try? czkawka.inspect()
+        let result = try await moleResult
+        let czkawkaState = await czkawkaResult
+        let purgeState = purge.inspect()
         guard let self, self.generation == token, !Task.isCancelled else { return }
-        self.installation = result; self.phase = .idle
+        self.installation = result
+        self.czkawkaInstallation = czkawkaState
+        self.purgeInstallation = purgeState
+        self.phase = .idle
         if self.pendingGoal != nil && self.visible { self.beginPlan() }
       } catch { self?.fail(error, token: token) }
     }
@@ -62,7 +77,43 @@ final class ApplicationMarketStore: ObservableObject {
   func changeScope(_ url: URL) {
     guard !isBusy else { return }
     scope = url.standardizedFileURL.resolvingSymlinksInPath()
-    plan = nil; selection = []; pendingGoal = nil; feedback = ""; error = ""
+    plan = nil; duplicateReport = nil; selection = []; pendingGoal = nil; feedback = ""; error = ""
+  }
+
+  func installCzkawka() {
+    guard !isBusy else { return }
+    phase = .installing; error = ""
+    feedback = String(appLocalized: "正在通过 Homebrew 安装 Czkawka CLI，可能需要几分钟。仅用于只读重复文件扫描。")
+    let token = generation
+    request = Task { [weak self, czkawka] in
+      do {
+        let result = try await czkawka.install()
+        guard let self, self.generation == token else { return }
+        self.czkawkaInstallation = result; self.phase = .idle
+        self.feedback = String(appLocalized: "Czkawka CLI 已安装，可进行只读重复文件扫描。")
+      } catch { self?.fail(error, token: token) }
+    }
+  }
+
+  func scanDuplicates() {
+    guard !isBusy else { return }
+    phase = .scanning; error = ""; feedback = ""; duplicateReport = nil
+    let token = generation
+    let targetScope = scope
+    request = Task { [weak self, czkawka] in
+      do {
+        let report = try await czkawka.scanDuplicates(in: targetScope)
+        guard let self, self.generation == token, !Task.isCancelled else { return }
+        self.duplicateReport = report
+        self.phase = .idle
+      } catch { self?.fail(error, token: token) }
+    }
+  }
+
+  func openPurge() {
+    if !purge.openInstalledApp() {
+      NSWorkspace.shared.open(PurgeToolClient().inspect().homepage)
+    }
   }
 
   func showInvalidRequest() {

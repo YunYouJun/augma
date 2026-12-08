@@ -4,6 +4,22 @@ struct CleanupAdvice: Equatable, Sendable {
   let summary: String
   let categories: [CleanupCategory]
   let applications: [String]
+  var recommendedCandidateIDs: [UUID] = []
+
+  static func offlineRecommendation(for scan: CleanupScan) -> CleanupAdvice {
+    let ranked = CleanupRuleRanker.rank(candidates: scan.candidates)
+    var seenCategories: Set<CleanupCategory> = []
+    var categories: [CleanupCategory] = []
+    for candidate in ranked where seenCategories.insert(candidate.category).inserted {
+      categories.append(candidate.category)
+    }
+    return CleanupAdvice(
+      summary: CleanupRuleRanker.offlineSummary(for: scan.candidates, incomplete: scan.incomplete),
+      categories: categories,
+      applications: [],
+      recommendedCandidateIDs: ranked.prefix(12).map(\.id)
+    )
+  }
 
   static func messages(scan: CleanupScan, snapshot: SystemSnapshot, locale: String,
                        homebrew: HomebrewCleanupPreview? = nil) throws -> [[String: String]] {

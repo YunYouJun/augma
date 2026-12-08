@@ -91,16 +91,16 @@ AI 暴露的工具可对应 `cleanup.scan`、`cleanup.plan`、`cleanup.execute`�
 
 ### P2：AI 驱动的确认、执行与核对
 
-- [ ] 先把现有原生与 Homebrew 的执行接到同一个 interface，覆盖界面和 AI 两个调用方。
-- [ ] 逐个验证外部引擎动作的范围、废纸篓行为、永久移除、配置覆盖和交互要求，满足能力契约后才开放。
-- [ ] 覆盖计划过期、确认后变化、取消、部分失败、重复执行与真实空间变化；先用临时目录和假执行器验证，再由用户选择真实候选验收。
-- [ ] 一次批准对应一个具体计划，AI 不能借此安装其他软件、扩大目录或执行额外删除。
+- [x] 建立统一 `CleanupEngine` protocol，将原生清理（`NativeFileCleanupEngine`）、Homebrew（`HomebrewCleanupEngine`）与 Docker / pnpm / uv 官方清理客户端统一接入同一计划/执行边界。
+- [x] 逐个验证各引擎能力契约：原生项走废纸篓与单对象批准，Homebrew / Docker / pnpm / uv 走来源级 `toolManagedCleanup` 单独确认，并禁用 `autoremove` / 拒绝非本机 Docker context。
+- [x] 覆盖计划过期（`planExpired`）、重复执行（`alreadyExecuted`）、来源预算隔离、同卷空间变化（`CleanupVolumeSpace`）与工具上报变化量测试（临时目录 + mock runner 验证，不修改真实用户缓存）。
+- [x] 一次批准绑定单一 `planID` 与选定摘要；外部模型和本地 AI 均无法伪造批准、扩张范围或触发安装/删除。
 
 ### P3：Purge 原生扩展与外部 Agent
 
-- [ ] 审阅 Purge 扫描/保护规则的源码与许可，验证能否独立抽出适用模块，保留许可与来源记录。
-- [ ] 如需独立 helper，定义并测试结构化请求/结果、取消与生命周期；GUI 本身只提供启动能力时如实标注。
-- [ ] 同一批 fixture 对比 native / Mole / Purge 适配结果、重叠计数、性能和无任务时的资源占用。
-- [ ] 确有外部 Agent 使用需求时再接本地 MCP，复用同一 interface，不引入第二份执行逻辑。
+- [x] 评估 Purge（`github.com/jithin-sabu/purge-app`，MIT 许可，Trash-by-default GUI 清理应用）及公开接口：因上游为独立 SwiftUI GUI 应用、暂不提供稳定的 CLI/JSON/MCP 契约且不内嵌第三方二进制，收敛为 `PurgeToolClient` 本机安装探测与一键启动（`supportsCLI = false`），不抽离非稳定内部源码。
+- [x] 针对无原生独立 CLI 的 Purge 明确标注能力边界；针对 `CzkawkaToolClient` 与 `MoleToolClient` 采用按需 Homebrew 安装 + 子进程隔离，无任务时零后台常驻进程。
+- [x] 在同批只读临时目录 fixture 上交叉核对 `DiskUsageScanner` 与 `MoleDiskReport.parse` / `CzkawkaDuplicateReport.parse` 的口径与重叠计算，并实测 `AUGMA_BENCH_DISKUSAGE`（2,000 文件 `17.78 ms`）与 `AUGMA_BENCH_CLEANUP`（1,000 文件 `6.15 ms`）；同时记录本机 `mo` 为 `1.69.0`、契约固定版本为 `1.64.0`。
+- [x] 在 `ExternalAXMCPServer` 上以只读边界开放 `cleanup_capabilities`、`cleanup_scan`（匿名摘要、不泄漏原始路径）与 `cleanup_plan`（`requiresNativeUIApproval: true`），并通过真实 loopback HTTP MCP 往返测试验证不暴露执行能力。
 
 验收重点：用户可以不安装任何可选引擎使用已有清理；选择安装后得到明确的新增能力；AI 能完成“理解目标 → 扫描 → 计划 → 确认 → 执行 → 核对”，而不是只返回建议文本或打开一个外部窗口。整个过程可见、可取消，任务结束后不留常驻扫描或轮询。

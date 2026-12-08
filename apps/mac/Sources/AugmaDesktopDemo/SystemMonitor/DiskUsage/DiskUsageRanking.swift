@@ -4,6 +4,7 @@ import SwiftUI
 struct DiskUsageRanking: View {
   let node: DiskUsageNode
   let metric: DiskUsageMetric
+  var entries: [DiskUsageNode]? = nil
   let focus: (DiskUsageNode) -> Void
 
   var body: some View {
@@ -11,7 +12,7 @@ struct DiskUsageRanking: View {
       VStack(alignment: .leading, spacing: 10) {
         Text("当前目录下的大目录，包含嵌套目录；父子目录的占用不能相加。")
           .font(.caption).foregroundStyle(.secondary)
-        let ranked = node.largestDirectories(metric: metric)
+        let ranked = entries ?? node.largestDirectories(metric: metric)
         if ranked.isEmpty { Text("没有已读取的子目录。").foregroundStyle(.secondary) }
         ForEach(ranked) { entry in
           VStack(alignment: .leading, spacing: 3) {
@@ -22,6 +23,33 @@ struct DiskUsageRanking: View {
         }
       }.padding(6).frame(maxWidth: .infinity, alignment: .leading)
     } label: { Label("大目录排行", systemImage: "chart.bar.xaxis").font(.headline) }
+  }
+}
+
+struct DiskUsageFileRanking: View {
+  let node: DiskUsageNode
+  let metric: DiskUsageMetric
+  var entries: [DiskUsageNode]? = nil
+
+  var body: some View {
+    GroupBox {
+      VStack(alignment: .leading, spacing: 10) {
+        Text("跨子目录的独立大文件排行；硬链接仅计入首次遇到的位置。")
+          .font(.caption).foregroundStyle(.secondary)
+        let ranked = entries ?? node.largestFiles(metric: metric)
+        if ranked.isEmpty { Text("没有已读取的文件。").foregroundStyle(.secondary) }
+        ForEach(ranked) { entry in
+          VStack(alignment: .leading, spacing: 3) {
+            DiskUsageEntryRow(node: entry, metric: metric) {
+              NSWorkspace.shared.activateFileViewerSelecting([entry.url])
+            }
+            Text(String(entry.id.dropFirst(node.id == "/" ? 1 : node.id.count + 1)))
+              .font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+          }
+        }
+      }.padding(6).frame(maxWidth: .infinity, alignment: .leading)
+    } label: { Label("大文件排行", systemImage: "doc.text.magnifyingglass").font(.headline) }
+    .accessibilityIdentifier("disk-usage-largest-files")
   }
 }
 
