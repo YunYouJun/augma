@@ -7711,7 +7711,7 @@ extension YunleTodoTests {
       .deletingLastPathComponent()
       .appending(path: "Localization")
 
-    await NativeLocalization.$context.withValue(.init(language: "zh-CN", resources: resources)) {
+    try await NativeLocalization.$context.withValue(.init(language: "zh-CN", resources: resources)) {
       await store.syncMicrosoftTodo()
       XCTAssertEqual(store.microsoftBannerTone, .info)
       XCTAssertEqual(store.microsoftBannerAction, .checkAuthorization)
@@ -7726,15 +7726,17 @@ extension YunleTodoTests {
       await server.addSyncedTask(title: "Authorized Sync Task")
       await store.checkMicrosoftAuthorizationStatus()
       XCTAssertEqual(store.microsoftBannerTone, .success)
-      XCTAssertEqual(store.microsoftBannerAction, .none)
+      XCTAssertEqual(store.microsoftBannerAction, .viewImported)
       XCTAssertNotNil(store.microsoftBannerMessage)
-      XCTAssertTrue(store.records.values.contains(where: { $0.title == "Authorized Sync Task" }))
+      let importedTask = try XCTUnwrap(store.records.values.first(where: { $0.title == "Authorized Sync Task" }))
+      XCTAssertEqual(store.lastMicrosoftImportedTaskID, importedTask.id)
 
       let deadline = ContinuousClock.now.advanced(by: .seconds(1))
       while store.microsoftBannerMessage != nil, ContinuousClock.now < deadline {
         try? await Task.sleep(for: .milliseconds(15))
       }
       XCTAssertNil(store.microsoftBannerMessage)
+      XCTAssertNil(store.lastMicrosoftImportedTaskID)
     }
   }
 
@@ -7862,6 +7864,211 @@ extension YunleTodoTests {
       XCTAssertEqual(store.microsoftBannerMessage, "已刷新云端待办列表。")
       XCTAssertTrue(store.records.values.contains(where: { $0.title == "Background Imported After Cancel" }))
     }
+  }
+
+  @MainActor
+  func testStoreMicrosoftSyncSortsNewlyImportedUndatedTasksToTopAndMigratesV1Cache() async throws {
+    final class Vault: YunleAccountStorage {
+      var stored: YunleAccount?
+      func load() throws -> YunleAccount? { stored }
+      func save(_ account: YunleAccount) throws { stored = account }
+      func remove() throws { stored = nil }
+    }
+
+    actor MockServer {
+      let listID = UUID(uuidString: "9D6DBF31-D140-806F-A5FB-906CB429F5B5")!
+      let oldA = UUID()
+      let oldB = UUID()
+      let newPaint = UUID()
+      let newHand = UUID()
+      var microsoftSynced = false
+      var syncCursorsSeen: [String] = []
+
+      func handle(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
+        let method = request.httpMethod ?? "GET"
+        let path = request.url?.path ?? ""
+        let headers = ["Yunle-Todo-Subject": "user-ms"]
+
+        if method == "GET", path == "/v1/integrations/microsoft-todo/status" {
+          let json = """
+          {"enabled":true,"connected":true,"includeCompleted":false,"connectedAt":"2026-12-08T07:00:00.000Z","lastSyncedAt":null,"lastSyncSummary":null}
+          """
+          return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+
+        if method == "POST", path == "/v1/integrations/microsoft-todo/sync" {
+          microsoftSynced = true
+          let json = #"{"syncedAt":"2026-12-08T08:25:00.000Z","newLists":0,"newTasks":2,"skippedDuplicates":0,"filteredCompleted":0,"oversizedTasks":0}"#
+          return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+
+        if method == "GET", path == "/v1/todos/sync" {
+          let cursorParam = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+            .queryItems?
+            .first(where: { $0.name == "cursor" })?
+            .value ?? "0"
+          syncCursorsSeen.append(cursorParam)
+
+          let listRef = listID.uuidString.lowercased()
+          if cursorParam == "0" {
+            var recordsJSON = """
+            {"id":"\(listRef)","kind":"list","version":1,"deletedAt":null,"value":{"title":"项目点子"}},
+            {"id":"\(oldA.uuidString.lowercased())","kind":"task","version":1,"deletedAt":null,"value":{"title":"ADVJS Task","status":"notStarted","listId":"\(listRef)"}},
+            {"id":"\(oldB.uuidString.lowercased())","kind":"task","version":1,"deletedAt":null,"value":{"title":"AI Task","status":"notStarted","listId":"\(listRef)"}}
+            """
+            if microsoftSynced {
+              recordsJSON += """
+              ,{"id":"\(newPaint.uuidString.lowercased())","kind":"task","version":1,"deletedAt":null,"value":{"title":"云绘工具箱","status":"notStarted","listId":"\(listRef)"}},
+              {"id":"\(newHand.uuidString.lowercased())","kind":"task","version":1,"deletedAt":null,"value":{"title":"手书 手绘视频","status":"notStarted","listId":"\(listRef)"}}
+              """
+            }
+            let nextCur = microsoftSynced ? "10" : "5"
+            let json = #"{"records":[\#(recordsJSON)],"cursor":"\#(nextCur)","hasMore":false}"#
+            return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+          }
+
+          if cursorParam == "5", microsoftSynced {
+            let json = """
+            {"records":[
+              {"id":"\(newPaint.uuidString.lowercased())","kind":"task","version":1,"deletedAt":null,"value":{"title":"云绘工具箱","status":"notStarted","listId":"\(listRef)"}},
+              {"id":"\(newHand.uuidString.lowercased())","kind":"task","version":1,"deletedAt":null,"value":{"title":"手书 手绘视频","status":"notStarted","listId":"\(listRef)"}}
+            ],"cursor":"10","hasMore":false}
+            """
+            return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+          }
+
+          return (Data(#"{"records":[],"cursor":"\#(cursorParam)","hasMore":false}"#.utf8),
+                  HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+
+        throw URLError(.badURL)
+      }
+    }
+
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let cacheDir = directory.appending(path: "cache")
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }
+
+    let vault = Vault()
+    vault.stored = YunleAccount(
+      uid: "user-ms",
+      label: "ms-user",
+      access: "access-token-ms-123456",
+      refresh: "refresh-token-ms-123456",
+      expires: .now.addingTimeInterval(3600),
+      issuer: YunleTodoOAuth.issuer,
+      clientID: YunleTodoOAuth.clientID
+    )
+
+    let server = MockServer()
+    let client = YunleTodoClient(transport: { request in
+      try await server.handle(request)
+    })
+    let store = YunleTodoStore(
+      defaults: defaults,
+      vault: vault,
+      client: client,
+      pendingDirectory: directory.appending(path: "pending"),
+      cacheDirectory: cacheDir,
+      reminders: TodoReminderScheduler(enabled: false)
+    )
+    store.microsoftBannerAutoDismissDelay = nil
+
+    // 1. Initial sync populates old undated English-prefixed tasks.
+    let initialOK = await store.sync()
+    XCTAssertTrue(initialOK)
+
+    // 2. Microsoft sync imports undated Chinese-prefixed tasks incrementally (cursor=5 -> 10).
+    let resources = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appending(path: "Localization")
+    await NativeLocalization.$context.withValue(.init(language: "zh-CN", resources: resources)) {
+      await store.syncMicrosoftTodo()
+      XCTAssertEqual(store.microsoftBannerTone, .success)
+      XCTAssertEqual(store.microsoftBannerAction, .viewImported)
+      XCTAssertEqual(store.lastMicrosoftImportedTaskID, server.newHand)
+
+      let openTitles = store.filteredAndSortedTasks(
+        scope: .list(server.listID),
+        search: "",
+        includeCompleted: false
+      ).open.map(\.0.title)
+      XCTAssertEqual(openTitles, ["手书 手绘视频", "云绘工具箱", "AI Task", "ADVJS Task"])
+
+      store.focusLastMicrosoftImportedTask()
+      XCTAssertEqual(store.pendingFocusTaskID, server.newHand)
+      XCTAssertNil(store.microsoftBannerMessage)
+      XCTAssertNil(store.lastMicrosoftImportedTaskID)
+    }
+
+    // 3. Reloading from v2 cache preserves syncOrder + inferredCreatedAt ordering without hitting server.
+    let reloaded = YunleTodoStore(
+      defaults: defaults,
+      vault: vault,
+      client: client,
+      pendingDirectory: directory.appending(path: "pending"),
+      cacheDirectory: cacheDir,
+      reminders: TodoReminderScheduler(enabled: false)
+    )
+    reloaded.restore()
+    XCTAssertTrue(reloaded.hasLoadedCache)
+    let reloadedOpenTitles = reloaded.filteredAndSortedTasks(
+      scope: .list(server.listID),
+      search: "",
+      includeCompleted: false
+    ).open.map(\.0.title)
+    XCTAssertEqual(reloadedOpenTitles, ["手书 手绘视频", "云绘工具箱", "AI Task", "ADVJS Task"])
+
+    // 4. Legacy v1 cache loads immediately and forces one-time cursor=0 resync to backfill v2 syncOrder.
+    let legacyCacheDir = directory.appending(path: "legacy-cache")
+    try FileManager.default.createDirectory(at: legacyCacheDir, withIntermediateDirectories: true)
+    let hashName = SHA256.hash(data: Data("user-ms".utf8)).map { String(format: "%02x", $0) }.joined()
+    let legacyCacheFile = legacyCacheDir.appending(path: "\(hashName).json")
+    let legacyPayload = """
+    {
+      "schemaVersion": 1,
+      "accountUID": "user-ms",
+      "cursor": "5",
+      "savedAt": 786870000,
+      "records": [
+        {"id":"\(server.listID.uuidString.lowercased())","kind":"list","version":1,"value":{"title":"项目点子"}},
+        {"id":"\(server.oldA.uuidString.lowercased())","kind":"task","version":1,"value":{"title":"ADVJS Task","status":"notStarted","listId":"\(server.listID.uuidString.lowercased())"}}
+      ]
+    }
+    """
+    try Data(legacyPayload.utf8).write(to: legacyCacheFile)
+
+    let migratedStore = YunleTodoStore(
+      defaults: defaults,
+      vault: vault,
+      client: client,
+      pendingDirectory: directory.appending(path: "pending-legacy"),
+      cacheDirectory: legacyCacheDir,
+      reminders: TodoReminderScheduler(enabled: false)
+    )
+    migratedStore.restore()
+    XCTAssertTrue(migratedStore.hasLoadedCache)
+    XCTAssertEqual(migratedStore.tasks.map(\.title), ["ADVJS Task"])
+
+    let migratedOK = await migratedStore.sync()
+    XCTAssertTrue(migratedOK)
+    let cursors = await server.syncCursorsSeen
+    XCTAssertEqual(cursors.last, "0")
+    let migratedOpenTitles = migratedStore.filteredAndSortedTasks(
+      scope: .list(server.listID),
+      search: "",
+      includeCompleted: false
+    ).open.map(\.0.title)
+    XCTAssertEqual(migratedOpenTitles, ["手书 手绘视频", "云绘工具箱", "AI Task", "ADVJS Task"])
+
+    let upgradedData = try Data(contentsOf: legacyCacheFile)
+    let upgradedObject = try XCTUnwrap(try JSONSerialization.jsonObject(with: upgradedData) as? [String: Any])
+    XCTAssertEqual(upgradedObject["schemaVersion"] as? Int, 2)
+    XCTAssertNotNil(upgradedObject["syncOrderByID"] as? [String: Any])
   }
 
   @MainActor

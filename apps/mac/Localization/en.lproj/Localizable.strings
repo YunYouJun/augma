@@ -2081,6 +2081,7 @@
 "已绑定" = "Connected";
 "未绑定" = "Not Connected";
 "上次同步 %@" = "Synced %@";
+"查看新增" = "View New";
 "只读磁盘占用分析，按需通过 Homebrew 安装" = "Read-only disk usage analysis, installed on demand via Homebrew";
 "只读重复文件扫描，按需通过 Homebrew 安装" = "Read-only duplicate file scan, installed on demand via Homebrew";
 "MIT 独立 GUI 应用，无 CLI/MCP 接口；仅探测与打开" = "Standalone MIT GUI app with no CLI/MCP interface; detect and launch only";

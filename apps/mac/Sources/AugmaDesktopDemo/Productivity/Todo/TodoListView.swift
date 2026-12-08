@@ -448,6 +448,10 @@ struct TodoListView: View {
           Button("重试") { Task { await store.syncMicrosoftTodo() } }
             .buttonStyle(.bordered)
             .controlSize(.small)
+        case .viewImported:
+          Button("查看新增") { store.focusLastMicrosoftImportedTask() }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
         }
         if tone != .progress {
           Button("关闭", systemImage: "xmark") { store.dismissMicrosoftBanner() }

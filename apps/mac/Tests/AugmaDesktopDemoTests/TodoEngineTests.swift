@@ -324,6 +324,79 @@ final class TodoEngineTests: XCTestCase {
     XCTAssertEqual(sortedByTitle.map(\.id), [idA, idB])
   }
 
+  func testSortEngineRanksNewerSyncOrderAndFallbackCreatedDatesAboveUndatedAlphabetical() throws {
+    let oldTaskID = UUID()
+    let handDrawnID = UUID()
+    let cloudPaintID = UUID()
+    let datedYesterdayID = UUID()
+
+    let oldUndated = YunleTodoRecord(
+      id: oldTaskID,
+      kind: .task,
+      version: 1,
+      value: ["title": .string("AI 河神")],
+      deletedAt: nil
+    )
+    let handDrawn = YunleTodoRecord(
+      id: handDrawnID,
+      kind: .task,
+      version: 1,
+      value: ["title": .string("手书 手绘视频")],
+      deletedAt: nil
+    )
+    let cloudPaint = YunleTodoRecord(
+      id: cloudPaintID,
+      kind: .task,
+      version: 1,
+      value: ["title": .string("云绘工具箱")],
+      deletedAt: nil
+    )
+    let datedYesterday = YunleTodoRecord(
+      id: datedYesterdayID,
+      kind: .task,
+      version: 1,
+      value: ["title": .string("ADVJS"), "createdDateTime": .string("2026-12-07T08:00:00Z")],
+      deletedAt: nil
+    )
+
+    // Without timestamps, higher syncOrder ranks above lower syncOrder regardless of alphabetical order.
+    let bySyncOrder = TodoSortEngine.sort(
+      [oldUndated, cloudPaint, handDrawn],
+      by: .default,
+      syncOrder: [oldTaskID: 1, cloudPaintID: 2, handDrawnID: 3]
+    )
+    XCTAssertEqual(bySyncOrder.map(\.id), [handDrawnID, cloudPaintID, oldTaskID])
+
+    // Fallback incremental arrival timestamps rank newly synced undated tasks above older dated tasks
+    // in both default and createdDate sort modes.
+    let now = try XCTUnwrap(TodoDateCoding.parseISOInstant("2026-12-08T08:25:00Z"))
+    let fallbackDates = [cloudPaintID: now, handDrawnID: now]
+    let syncOrder: [UUID: Int64] = [oldTaskID: 1, datedYesterdayID: 2, cloudPaintID: 3, handDrawnID: 4]
+
+    let defaultSorted = TodoSortEngine.sort(
+      [oldUndated, datedYesterday, cloudPaint, handDrawn],
+      by: .default,
+      fallbackCreatedDates: fallbackDates,
+      syncOrder: syncOrder
+    )
+    XCTAssertEqual(defaultSorted.map(\.id), [handDrawnID, cloudPaintID, datedYesterdayID, oldTaskID])
+
+    let createdDesc = TodoSortEngine.sort(
+      [oldUndated, datedYesterday, cloudPaint, handDrawn],
+      by: TodoSortPreference(field: .createdDate, order: .descending),
+      fallbackCreatedDates: fallbackDates,
+      syncOrder: syncOrder
+    )
+    XCTAssertEqual(createdDesc.map(\.id), [handDrawnID, cloudPaintID, datedYesterdayID, oldTaskID])
+
+    // Top-level createdAt / updatedAt decode into createdDate when value.createdDateTime is absent.
+    let topLevelCreatedJSON = """
+    {"id":"\(cloudPaintID.uuidString.lowercased())","kind":"task","version":1,"deletedAt":null,"createdAt":"2026-12-08T09:00:00Z","value":{"title":"云绘工具箱"}}
+    """
+    let decodedTopLevel = try JSONDecoder().decode(YunleTodoRecord.self, from: Data(topLevelCreatedJSON.utf8))
+    XCTAssertEqual(decodedTopLevel.createdDate, TodoDateCoding.parseISOInstant("2026-12-08T09:00:00Z"))
+  }
+
   @MainActor
   func testAttachmentPreviewerDecodesValidImagesRejectsCorruptAndCleansTempFiles() async throws {
     let pngData = makeTestPNG(width: 64, height: 48)

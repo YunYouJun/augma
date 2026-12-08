@@ -1317,8 +1317,18 @@ extension YunleTodoRecord {
   }
 
   var createdDate: Date? {
-    guard let text = value?["createdDateTime"]?.text else { return nil }
-    return TodoDateCoding.parseISOInstant(text)
+    for candidate in [
+      value?["createdDateTime"]?.text,
+      value?["createdAt"]?.text,
+      createdAt,
+      value?["lastModifiedDateTime"]?.text,
+      updatedAt,
+    ] {
+      if let text = candidate, let date = TodoDateCoding.parseISOInstant(text) {
+        return date
+      }
+    }
+    return nil
   }
 
   var completedDate: Date? {
@@ -1670,14 +1680,18 @@ enum TodoSortEngine {
     let record: YunleTodoRecord
     let primaryDate: Date?
     let createdDate: Date?
+    let syncOrder: Int64?
   }
 
   static func sort(_ tasks: [YunleTodoRecord],
                    by preference: TodoSortPreference,
                    manualOrder: [UUID: Int] = [:],
+                   fallbackCreatedDates: [UUID: Date] = [:],
+                   syncOrder: [UUID: Int64] = [:],
                    calendar: Calendar = .current) -> [YunleTodoRecord] {
     guard tasks.count > 1 else { return tasks }
     let entries = tasks.map { task -> SortEntry in
+      let effectiveCreatedDate = task.createdDate ?? fallbackCreatedDates[task.id]
       let primaryDate: Date?
       switch preference.field {
       case .dueDate:
@@ -1685,14 +1699,15 @@ enum TodoSortEngine {
       case .myDayAddedAt:
         primaryDate = task.myDayAddedAt
       case .createdDate:
-        primaryDate = task.createdDate
+        primaryDate = effectiveCreatedDate
       case .manualDefault, .importance, .title:
         primaryDate = nil
       }
       return SortEntry(
         record: task,
         primaryDate: primaryDate,
-        createdDate: preference.field == .createdDate ? primaryDate : task.createdDate
+        createdDate: effectiveCreatedDate,
+        syncOrder: syncOrder[task.id]
       )
     }
 
@@ -1767,9 +1782,18 @@ enum TodoSortEngine {
     case (nil, .some):
       return false
     default:
-      let titleOrder = lhs.record.title.localizedStandardCompare(rhs.record.title)
-      if titleOrder != .orderedSame { return titleOrder == .orderedAscending }
-      return lhs.record.id.uuidString < rhs.record.id.uuidString
+      switch (lhs.syncOrder, rhs.syncOrder) {
+      case (.some(let l), .some(let r)) where l != r:
+        return l > r
+      case (.some, nil):
+        return true
+      case (nil, .some):
+        return false
+      default:
+        let titleOrder = lhs.record.title.localizedStandardCompare(rhs.record.title)
+        if titleOrder != .orderedSame { return titleOrder == .orderedAscending }
+        return lhs.record.id.uuidString < rhs.record.id.uuidString
+      }
     }
   }
 }
