@@ -73,6 +73,7 @@ struct YunleTodoView: View {
   }
 
   @ObservedObject var store: YunleTodoStore
+  @ObservedObject private var avatarCache = TodoAccountAvatarCache.shared
   let presentation: Presentation
   var onOpenStandalone: (() -> Void)? = nil
 
@@ -86,6 +87,7 @@ struct YunleTodoView: View {
   @State private var plannedFilter: TodoPlannedFilter = .all
 
   @State private var showingSuggestions = false
+  @State private var showingAccountPopover = false
   @State private var showingAbout = false
   @State private var choosingBackup = false
   @State private var importingGroupConfig = false
@@ -184,6 +186,9 @@ struct YunleTodoView: View {
         }
         consumePendingFocus()
         consumePendingAbout()
+      }
+      .task(id: store.accountAvatarURL) {
+        await avatarCache.loadIfNeeded(url: store.accountAvatarURL, size: 16)
       }
       .onChange(of: scenePhase) { _, phase in
         if phase == .active {
@@ -481,6 +486,7 @@ struct YunleTodoView: View {
       && listSheet == nil
       && !importingGroupConfig
       && !showingAbout
+      && !showingAccountPopover
       && !choosingBackup
       && !pickingImages
       && deletingRecord == nil
@@ -873,94 +879,15 @@ struct YunleTodoView: View {
   @ViewBuilder
   private var accountToolbarMenu: some View {
     if let label = store.accountLabel {
-      Menu {
-        Text(label)
-        if let uid = store.currentAccountUID, uid != label {
-          Text(uid)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        }
-        if let quota = store.attachmentQuota {
-          let usedText = ByteCountFormatter.string(fromByteCount: max(0, quota.usedBytes), countStyle: .file)
-          let totalText = ByteCountFormatter.string(fromByteCount: max(0, quota.quotaBytes), countStyle: .file)
-          let baseText = String(format: String(appLocalized: "附件空间：已用 %1$@ / %2$@"), usedText, totalText)
-          Text(quota.isOverQuota ? baseText + String(appLocalized: "（已超额）") : baseText)
-            .font(.caption)
-            .foregroundStyle(quota.isOverQuota ? .orange : .secondary)
-        }
-        Divider()
-        Button("关联迁移附件…") { choosingBackup = true }
-          .disabled(store.working || store.migratingAttachments)
-        if store.migratingAttachments || store.pendingMigrationImageCount > 0 {
-          if let progress = store.migrationUploadProgress {
-            Button(
-              String(
-                format: String(appLocalized: "正在上传迁移图片（%1$lld/%2$lld）…"),
-                Int64(progress.completed),
-                Int64(progress.total)
-              )
-            ) {}
-              .disabled(true)
-          } else {
-            Button(
-              String(
-                format: String(appLocalized: "将迁移图片上传至云端（%lld）"),
-                Int64(store.pendingMigrationImageCount)
-              )
-            ) {
-              Task { _ = await store.migrateLocalAttachmentsToCloud() }
-            }
-            .disabled(store.working || store.migratingAttachments)
-          }
-        }
-        Button("导出分组配置…") { exportGroupConfiguration() }
-          .disabled(store.working)
-        Button("导入分组配置…") { importingGroupConfig = true }
-          .disabled(store.working)
-        Button("开启待办到点通知") {
-          Task { await store.reminders.requestPermission() }
-        }
-        if store.microsoftStatus?.enabled != false {
-          Divider()
-          if store.microsoftStatus?.connected == true {
-            Button("同步微软 To Do 新增待办", systemImage: "square.and.arrow.down") {
-              Task { await store.syncMicrosoftTodo() }
-            }
-            .disabled(store.syncingMicrosoft || store.working)
-            Button("切换微软账号…", systemImage: "person.crop.circle.badge.checkmark") {
-              Task { await store.connectMicrosoftTodo(switchAccount: true) }
-            }
-            .disabled(store.syncingMicrosoft || store.working)
-            Button("解绑微软 To Do", systemImage: "link.badge.minus") {
-              Task { await store.disconnectMicrosoftTodo() }
-            }
-            .disabled(store.syncingMicrosoft || store.working)
-          } else {
-            Button("连接微软 To Do…", systemImage: "link.badge.plus") {
-              Task { await store.connectMicrosoftTodo() }
-            }
-            .disabled(store.syncingMicrosoft || store.working)
-          }
-        }
-        Divider()
-        Button("打开网页版（todo.yunle.fun）", systemImage: "globe") {
-          NSWorkspace.shared.open(YunleTodoClient.web)
-        }
-        Button("关于云乐坊待办…", systemImage: "info.circle") {
-          showingAbout = true
-        }
-        Divider()
-        Button("切换云乐坊账号") {
-          Task { await store.signIn(switchAccount: true) }
-        }
-        .disabled(store.working)
-        Button("断开连接", role: .destructive) { store.disconnect() }
-          .disabled(store.working)
+      Button {
+        showingAccountPopover.toggle()
       } label: {
-        if let avatarURL = store.accountAvatarURL {
-          HStack(spacing: 6) {
-            TodoAccountAvatarView(url: avatarURL, size: 16)
+        if let avatarImage = avatarCache.image(for: store.accountAvatarURL, size: 16) {
+          Label {
             Text(label)
+          } icon: {
+            Image(nsImage: avatarImage)
+              .renderingMode(.original)
           }
         } else {
           Label(label, systemImage: "person.crop.circle")
@@ -968,6 +895,17 @@ struct YunleTodoView: View {
       }
       .help("云乐坊账号与备份")
       .accessibilityIdentifier("todo-account-menu")
+      .popover(isPresented: $showingAccountPopover, arrowEdge: .bottom) {
+        TodoAccountPopover(
+          store: store,
+          label: label,
+          onChooseBackup: { choosingBackup = true },
+          onExportGroupConfiguration: { exportGroupConfiguration() },
+          onImportGroupConfiguration: { importingGroupConfig = true },
+          onShowAbout: { showingAbout = true },
+          onDismiss: { showingAccountPopover = false }
+        )
+      }
     }
   }
 

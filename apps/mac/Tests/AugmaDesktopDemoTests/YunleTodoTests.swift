@@ -819,7 +819,7 @@ extension YunleTodoTests {
     await captures.waitForDelivery(noteID)
     XCTAssertTrue(workspace.data.notes.isEmpty)
     let allRequests = await transport.requests
-    let capturedMutation = try allRequests.compactMap { req -> YunleTodoMutation? in
+    let capturedMutation = allRequests.compactMap { req -> YunleTodoMutation? in
       guard let body = req.httpBody else { return nil }
       return try? JSONDecoder().decode(YunleTodoMutation.self, from: body)
     }.last { $0.id == noteID }
@@ -8094,6 +8094,142 @@ extension YunleTodoTests {
     XCTAssertEqual(store.currentAccountUID, "user-mig-2")
     XCTAssertNil(store.migrationUploadBanner)
     XCTAssertNil(store.migrationUploadBannerMessage)
+  }
+
+  func testAttachmentQuotaAndSizesUseBinaryFormatting() throws {
+    let normalizeSpaces: (String) -> String = { value in
+      value.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+    }
+
+    let quota = TodoAttachmentQuota(
+      quotaBytes: 100 * 1024 * 1024,
+      usedBytes: -128,
+      reservedBytes: 0,
+      availableBytes: 100 * 1024 * 1024,
+      isOverQuota: false,
+      membershipActive: false
+    )
+    XCTAssertEqual(
+      quota.formattedQuotaBytes,
+      ByteCountFormatter.string(fromByteCount: 100 * 1024 * 1024, countStyle: .binary)
+    )
+    XCTAssertEqual(normalizeSpaces(quota.formattedQuotaBytes), "100 MB")
+    XCTAssertNotEqual(
+      quota.formattedQuotaBytes,
+      ByteCountFormatter.string(fromByteCount: 100 * 1024 * 1024, countStyle: .file)
+    )
+    XCTAssertEqual(
+      quota.formattedUsedBytes,
+      ByteCountFormatter.string(fromByteCount: 0, countStyle: .binary)
+    )
+
+    let tenMiB = 10 * 1024 * 1024
+    let sha = String(repeating: "a", count: 64)
+    let attachmentJSON = """
+    {"id":"att_1","name":"photo.png","contentType":"image/png","size":\(tenMiB),"sha256":"\(sha)"}
+    """
+    let attachment = try JSONDecoder().decode(TodoCloudAttachment.self, from: Data(attachmentJSON.utf8))
+    XCTAssertEqual(
+      attachment.formattedSize,
+      ByteCountFormatter.string(fromByteCount: Int64(tenMiB), countStyle: .binary)
+    )
+    XCTAssertEqual(normalizeSpaces(attachment.formattedSize), "10 MB")
+
+    let upload = TodoAttachmentUpload(
+      id: UUID(),
+      taskID: UUID(),
+      filename: "photo.png",
+      contentType: "image/png",
+      size: tenMiB,
+      sha256: sha,
+      width: 100,
+      height: 100,
+      state: .uploading
+    )
+    XCTAssertEqual(
+      upload.formattedSize,
+      ByteCountFormatter.string(fromByteCount: Int64(tenMiB), countStyle: .binary)
+    )
+
+    let migrationFile = YunleMigrationFile(
+      id: "mig-1",
+      name: "backup.png",
+      contentBytes: "",
+      sha256: sha,
+      size: 5 * 1024 * 1024
+    )
+    XCTAssertEqual(
+      migrationFile.formattedSize,
+      ByteCountFormatter.string(fromByteCount: 5 * 1024 * 1024, countStyle: .binary)
+    )
+    XCTAssertEqual(normalizeSpaces(migrationFile.formattedSize), "5 MB")
+
+    let hundredMiB: Int64 = 100 * 1024 * 1024
+    let emptyQuota = TodoAttachmentQuota(
+      quotaBytes: hundredMiB,
+      usedBytes: 0,
+      reservedBytes: 0,
+      availableBytes: hundredMiB,
+      isOverQuota: false,
+      membershipActive: false
+    )
+    XCTAssertEqual(emptyQuota.usageFraction, 0, accuracy: 0.0001)
+    XCTAssertEqual(emptyQuota.usageLevel, .normal)
+
+    let highQuota = TodoAttachmentQuota(
+      quotaBytes: hundredMiB,
+      usedBytes: 80 * 1024 * 1024,
+      reservedBytes: 0,
+      availableBytes: 20 * 1024 * 1024,
+      isOverQuota: false,
+      membershipActive: false
+    )
+    XCTAssertEqual(highQuota.usageFraction, 0.8, accuracy: 0.0001)
+    XCTAssertEqual(highQuota.usageLevel, .high)
+
+    let fullQuota = TodoAttachmentQuota(
+      quotaBytes: hundredMiB,
+      usedBytes: hundredMiB,
+      reservedBytes: 0,
+      availableBytes: 0,
+      isOverQuota: false,
+      membershipActive: false
+    )
+    XCTAssertEqual(fullQuota.usageFraction, 1.0, accuracy: 0.0001)
+    XCTAssertEqual(fullQuota.usageLevel, .exceeded)
+
+    let overQuota = TodoAttachmentQuota(
+      quotaBytes: hundredMiB,
+      usedBytes: 50 * 1024 * 1024,
+      reservedBytes: 0,
+      availableBytes: 0,
+      isOverQuota: true,
+      membershipActive: false
+    )
+    XCTAssertEqual(overQuota.usageFraction, 0.5, accuracy: 0.0001)
+    XCTAssertEqual(overQuota.usageLevel, .exceeded)
+
+    let zeroCapIdle = TodoAttachmentQuota(
+      quotaBytes: 0,
+      usedBytes: 0,
+      reservedBytes: 0,
+      availableBytes: 0,
+      isOverQuota: false,
+      membershipActive: false
+    )
+    XCTAssertEqual(zeroCapIdle.usageFraction, 0, accuracy: 0.0001)
+    XCTAssertEqual(zeroCapIdle.usageLevel, .normal)
+
+    let zeroCapUsed = TodoAttachmentQuota(
+      quotaBytes: 0,
+      usedBytes: 1024,
+      reservedBytes: 0,
+      availableBytes: 0,
+      isOverQuota: true,
+      membershipActive: false
+    )
+    XCTAssertEqual(zeroCapUsed.usageFraction, 1.0, accuracy: 0.0001)
+    XCTAssertEqual(zeroCapUsed.usageLevel, .exceeded)
   }
 
   private func makeSolidPNG(width: Int, height: Int) -> Data {

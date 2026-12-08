@@ -45,7 +45,7 @@ struct YunleMigrationFile: Decodable, Equatable, Hashable, Identifiable, Sendabl
   }
 
   var formattedSize: String {
-    ByteCountFormatter.string(fromByteCount: Int64(max(0, size)), countStyle: .file)
+    TodoAttachmentQuota.formatByteCount(Int64(size))
   }
 
   func verifiedBytes() throws -> Data {

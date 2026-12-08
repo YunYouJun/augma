@@ -1,5 +1,7 @@
+import AppKit
 import CryptoKit
 import Foundation
+import SwiftUI
 import XCTest
 @testable import AugmaDesktopDemo
 
@@ -324,5 +326,134 @@ final class YunleTodoOAuthTests: XCTestCase {
     XCTAssertNil(decoded.avatarURL)
     XCTAssertNil(decoded.profileUpdatedAt)
     XCTAssertEqual(decoded.effectiveLabel, "UID-1")
+  }
+
+  @MainActor
+  func testCircularAvatarRendererResizesNonSquareImageAndAppliesCircularMask() throws {
+    let source = Self.makeTestLandscapeImage(width: 600, height: 400)
+    let rendered = try XCTUnwrap(
+      TodoAvatarImageRenderer.renderCircularAvatar(from: source, pointSize: 16, scale: 2)
+    )
+
+    XCTAssertEqual(rendered.size, NSSize(width: 16, height: 16))
+    XCTAssertFalse(rendered.isTemplate)
+
+    let rep = try XCTUnwrap(rendered.representations.first as? NSBitmapImageRep)
+    XCTAssertEqual(rep.pixelsWide, 32)
+    XCTAssertEqual(rep.pixelsHigh, 32)
+    XCTAssertEqual(rep.size, NSSize(width: 16, height: 16))
+
+    let corner = try XCTUnwrap(rep.colorAt(x: 0, y: 0)?.usingColorSpace(.deviceRGB))
+    XCTAssertEqual(corner.alphaComponent, 0, accuracy: 0.01)
+
+    let center = try XCTUnwrap(rep.colorAt(x: 16, y: 16)?.usingColorSpace(.deviceRGB))
+    XCTAssertGreaterThan(center.alphaComponent, 0.99)
+    XCTAssertGreaterThan(center.greenComponent, 0.9)
+    XCTAssertLessThan(center.redComponent, 0.1)
+    XCTAssertLessThan(center.blueComponent, 0.1)
+  }
+
+  @MainActor
+  func testAvatarCacheLoadsOnceDeduplicatesAndIgnoresInvalidImageData() async throws {
+    let pngData = try Self.makeTestLandscapePNGData(width: 600, height: 400)
+    let avatarURL = try XCTUnwrap(URL(string: "https://cdn.yunle.fun/wide-avatar.png"))
+    let badURL = try XCTUnwrap(URL(string: "https://cdn.yunle.fun/bad-avatar.png"))
+
+    actor Counter {
+      var counts: [URL: Int] = [:]
+      func record(_ url: URL) -> Int {
+        let next = (counts[url] ?? 0) + 1
+        counts[url] = next
+        return next
+      }
+      func count(for url: URL) -> Int { counts[url] ?? 0 }
+    }
+    let counter = Counter()
+
+    let cache = TodoAccountAvatarCache(
+      dataLoader: { url in
+        _ = await counter.record(url)
+        if url == avatarURL { return pngData }
+        return Data("not-an-image".utf8)
+      },
+      backingScaleProvider: { 2 }
+    )
+
+    await cache.loadIfNeeded(url: avatarURL, size: 16)
+    let cached = try XCTUnwrap(cache.image(for: avatarURL, size: 16))
+    XCTAssertEqual(cached.size, NSSize(width: 16, height: 16))
+    let firstCount = await counter.count(for: avatarURL)
+    XCTAssertEqual(firstCount, 1)
+
+    await cache.loadIfNeeded(url: avatarURL, size: 16)
+    let secondCount = await counter.count(for: avatarURL)
+    XCTAssertEqual(secondCount, 1)
+
+    await cache.loadIfNeeded(url: badURL, size: 16)
+    XCTAssertNil(cache.image(for: badURL, size: 16))
+  }
+
+  @MainActor
+  func testMenuLabelWithRenderedCircularAvatarKeepsCompactControlSize() throws {
+    let source = Self.makeTestLandscapeImage(width: 600, height: 400)
+    let renderedAvatar = try XCTUnwrap(
+      TodoAvatarImageRenderer.renderCircularAvatar(from: source, pointSize: 16, scale: 2)
+    )
+
+    let menu = Menu {
+      Button("Item") {}
+    } label: {
+      Label {
+        Text("云游君")
+      } icon: {
+        Image(nsImage: renderedAvatar)
+          .renderingMode(.original)
+      }
+    }
+
+    let hostingView = NSHostingView(rootView: menu)
+    hostingView.layoutSubtreeIfNeeded()
+    let fittingSize = hostingView.fittingSize
+    XCTAssertLessThan(fittingSize.width, 200)
+    XCTAssertLessThan(fittingSize.height, 40)
+  }
+
+  private static func makeTestLandscapeImage(width: Int, height: Int) -> NSImage {
+    let rep = NSBitmapImageRep(
+      bitmapDataPlanes: nil,
+      pixelsWide: width,
+      pixelsHigh: height,
+      bitsPerSample: 8,
+      samplesPerPixel: 4,
+      hasAlpha: true,
+      isPlanar: false,
+      colorSpaceName: .deviceRGB,
+      bytesPerRow: 0,
+      bitsPerPixel: 0
+    )!
+    rep.size = NSSize(width: width, height: height)
+
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    defer { NSGraphicsContext.restoreGraphicsState() }
+
+    NSColor(calibratedRed: 0, green: 1, blue: 0, alpha: 1).setFill()
+    NSRect(x: 0, y: 0, width: width, height: height).fill()
+
+    NSColor(calibratedRed: 1, green: 0, blue: 0, alpha: 1).setFill()
+    NSRect(x: 0, y: 0, width: width / 6, height: height).fill()
+
+    NSColor(calibratedRed: 0, green: 0, blue: 1, alpha: 1).setFill()
+    NSRect(x: width - width / 6, y: 0, width: width / 6, height: height).fill()
+
+    let image = NSImage(size: NSSize(width: width, height: height))
+    image.addRepresentation(rep)
+    return image
+  }
+
+  private static func makeTestLandscapePNGData(width: Int, height: Int) throws -> Data {
+    let image = makeTestLandscapeImage(width: width, height: height)
+    let rep = try XCTUnwrap(image.representations.first as? NSBitmapImageRep)
+    return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
   }
 }

@@ -160,7 +160,7 @@ struct TodoCloudAttachment: Codable, Equatable, Hashable, Identifiable, Sendable
   }
 
   var formattedSize: String {
-    ByteCountFormatter.string(fromByteCount: Int64(max(0, size)), countStyle: .file)
+    TodoAttachmentQuota.formatByteCount(Int64(size))
   }
 
   var normalizedSHA256: String? {
@@ -270,7 +270,7 @@ struct TodoAttachmentUpload: Identifiable, Equatable, Sendable {
   var state: State
 
   var formattedSize: String {
-    ByteCountFormatter.string(fromByteCount: Int64(max(0, size)), countStyle: .file)
+    TodoAttachmentQuota.formatByteCount(Int64(size))
   }
 }
 

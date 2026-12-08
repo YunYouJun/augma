@@ -140,12 +140,47 @@ struct TodoAttachmentDeleteResponse: Decodable, Equatable, Sendable {
 }
 
 struct TodoAttachmentQuota: Decodable, Equatable, Sendable {
+  enum UsageLevel: Equatable, Sendable {
+    case normal
+    case high
+    case exceeded
+  }
+
   let quotaBytes: Int64
   let usedBytes: Int64
   let reservedBytes: Int64
   let availableBytes: Int64
   let isOverQuota: Bool
   let membershipActive: Bool
+
+  static func formatByteCount(_ bytes: Int64) -> String {
+    ByteCountFormatter.string(fromByteCount: max(0, bytes), countStyle: .binary)
+  }
+
+  var formattedUsedBytes: String {
+    Self.formatByteCount(usedBytes)
+  }
+
+  var formattedQuotaBytes: String {
+    Self.formatByteCount(quotaBytes)
+  }
+
+  var usageFraction: Double {
+    guard quotaBytes > 0 else {
+      return (isOverQuota || usedBytes > 0) ? 1 : 0
+    }
+    return min(1, max(0, Double(max(0, usedBytes)) / Double(quotaBytes)))
+  }
+
+  var usageLevel: UsageLevel {
+    if isOverQuota || (quotaBytes > 0 && usedBytes >= quotaBytes) {
+      return .exceeded
+    }
+    if usageFraction >= 0.8 {
+      return .high
+    }
+    return .normal
+  }
 }
 
 struct YunleMicrosoftSyncSummary: Codable, Equatable, Sendable {

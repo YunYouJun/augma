@@ -5,6 +5,7 @@ struct TodoAboutView: View {
   @ObservedObject var store: YunleTodoStore
   var showsCloseButton: Bool = true
   let onDismiss: () -> Void
+  @State private var copiedUID = false
 
   static var appVersionLabel: String? {
     guard let raw = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String else {
@@ -109,6 +110,35 @@ struct TodoAboutView: View {
       }
 
       if store.connected {
+        if let uid = store.currentAccountUID, !uid.isEmpty {
+          infoRow(title: "账号 ID") {
+            HStack(spacing: 6) {
+              Text(uid)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+              Button {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(uid, forType: .string)
+                copiedUID = true
+                Task { @MainActor in
+                  try? await Task.sleep(for: .seconds(1.5))
+                  copiedUID = false
+                }
+              } label: {
+                Image(systemName: copiedUID ? "checkmark" : "doc.on.doc")
+                  .font(.caption2)
+                  .foregroundStyle(copiedUID ? Color.green : .secondary)
+              }
+              .buttonStyle(.borderless)
+              .help("复制账号 ID")
+              .accessibilityLabel("复制账号 ID")
+            }
+          }
+        }
+
         infoRow(title: "数据概览") {
           Text(String(
             format: String(appLocalized: "%lld 条待办 · %lld 个清单"),
