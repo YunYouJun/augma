@@ -53,11 +53,11 @@ struct WeatherCurrentReadings: View {
     HStack(spacing: 9) {
       if let high = snapshot.highTemperature {
         Label(high.formatted(.number.precision(.fractionLength(0))) + "°", systemImage: "arrow.up")
-          .accessibilityLabel(Text("今日最高") + Text(" \(high.formatted(.number.precision(.fractionLength(0)))) °C"))
+          .accessibilityLabel(Text("\(Text("今日最高")) \(high.formatted(.number.precision(.fractionLength(0)))) °C"))
       }
       if let low = snapshot.lowTemperature {
         Label(low.formatted(.number.precision(.fractionLength(0))) + "°", systemImage: "arrow.down")
-          .accessibilityLabel(Text("今日最低") + Text(" \(low.formatted(.number.precision(.fractionLength(0)))) °C"))
+          .accessibilityLabel(Text("\(Text("今日最低")) \(low.formatted(.number.precision(.fractionLength(0)))) °C"))
       }
     }
     .foregroundStyle(.secondary)

@@ -80,8 +80,8 @@ private struct WeatherUpdateStatus: View {
   }
 
   private var timestamps: Text {
-    Text("天气时间：\(snapshot.observedAt.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: snapshot.timeZone)))")
-      + Text("\n")
-      + Text("获取时间：\(snapshot.fetchedAt.formatted(date: .abbreviated, time: .shortened))")
+    let observed = Text("天气时间：\(snapshot.observedAt.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: snapshot.timeZone)))")
+    let fetched = Text("获取时间：\(snapshot.fetchedAt.formatted(date: .abbreviated, time: .shortened))")
+    return Text("\(observed)\n\(fetched)")
   }
 }

@@ -19,13 +19,14 @@ struct NativeDockRow<Icon: View, Empty: View>: View {
   }
 
   var body: some View {
+    let coordinateSpace = space
     HStack(spacing: metrics.spacing) {
       ForEach(store.displayedItems) { item in
         icon(item, metrics.iconSize)
           .opacity(store.draggedItem == item ? 0.35 : 1)
           .modifier(NativeDockDrag(item: item, store: store, space: space, frames: frames,
                                    bounds: visibleBounds, position: $dragPosition, reduceMotion: reduceMotion))
-          .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(space)) } action: { frames[item.id] = $0 }
+          .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(coordinateSpace)) } action: { frames[item.id] = $0 }
       }
       if store.items.isEmpty { empty() }
     }

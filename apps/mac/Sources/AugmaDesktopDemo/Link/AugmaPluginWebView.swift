@@ -97,20 +97,18 @@ final class AugmaPluginRuntime: NSObject, WKNavigationDelegate, WKUIDelegate, WK
 
   func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {}
 
-  func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
-               decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-    decisionHandler(running && navigationAction.targetFrame?.isMainFrame == true
-      && navigationAction.request.url.map(resources.allows) == true ? .allow : .cancel)
+  func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+    running && navigationAction.targetFrame?.isMainFrame == true
+      && navigationAction.request.url.map(resources.allows) == true ? .allow : .cancel
   }
 
   func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? { nil }
 
-  func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
-               initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
-               decisionHandler: @escaping (WKPermissionDecision) -> Void) { decisionHandler(.deny) }
+  func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
+               initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision { .deny }
 
   @available(macOS 27.0, *)
   func webView(_ webView: WKWebView, requestGeolocationPermissionFor origin: WKSecurityOrigin,
-               initiatedByFrame frame: WKFrameInfo, decisionHandler: @escaping (WKPermissionDecision) -> Void) { decisionHandler(.deny) }
+               initiatedBy frame: WKFrameInfo) async -> WKPermissionDecision { .deny }
 }

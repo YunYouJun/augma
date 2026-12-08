@@ -56,7 +56,7 @@ struct ApplicationDistrictSections: View {
             } label: { Image(systemName: "arrow.up.forward.app").frame(width: 28, height: 28) }
             .buttonStyle(.borderless)
             .help("打开或切换应用")
-            .accessibilityLabel(Text("打开或切换应用") + Text("：" + building.title))
+            .accessibilityLabel(Text("\(Text("打开或切换应用"))：\(building.title)"))
             .accessibilityIdentifier("district-open-" + building.id)
             .disabled(district.opening.contains(building.id))
           }

@@ -30,7 +30,7 @@ enum MenuBarShelfSystem {
 
   static func element(_ value: CFTypeRef?) -> AXUIElement? {
     guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-    return unsafeBitCast(value, to: AXUIElement.self)
+    return unsafeDowncast(value, to: AXUIElement.self)
   }
 
   static func frame(_ element: AXUIElement) -> CGRect? {
@@ -38,8 +38,8 @@ enum MenuBarShelfSystem {
           let size = attribute(element, kAXSizeAttribute), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
     var origin = CGPoint.zero
     var dimensions = CGSize.zero
-    guard AXValueGetValue(unsafeBitCast(position, to: AXValue.self), .cgPoint, &origin),
-          AXValueGetValue(unsafeBitCast(size, to: AXValue.self), .cgSize, &dimensions),
+    guard AXValueGetValue(unsafeDowncast(position, to: AXValue.self), .cgPoint, &origin),
+          AXValueGetValue(unsafeDowncast(size, to: AXValue.self), .cgSize, &dimensions),
           dimensions.width > 0, dimensions.height > 0 else { return nil }
     return CGRect(origin: origin, size: dimensions)
   }

@@ -1,11 +1,12 @@
 import CoreLocation
 import Foundation
+import MapKit
 
 /// A single city-level fix; no background tracking and no manager before the user asks.
 @MainActor
 final class WeatherLocationClient: NSObject, @MainActor CLLocationManagerDelegate {
   private let manager = CLLocationManager()
-  private let geocoder = CLGeocoder()
+  private var geocodingRequest: MKReverseGeocodingRequest?
   private var continuation: CheckedContinuation<CLLocation, Error>?
   private var timeoutTask: Task<Void, Never>?
   private var requestedFix = false
@@ -26,7 +27,8 @@ final class WeatherLocationClient: NSObject, @MainActor CLLocationManagerDelegat
     } onCancel: {
       Task { @MainActor in
         self.finish(.failure(CancellationError()))
-        self.geocoder.cancelGeocode()
+        self.geocodingRequest?.cancel()
+        self.geocodingRequest = nil
       }
     }
     try Task.checkCancellation()
@@ -34,16 +36,21 @@ final class WeatherLocationClient: NSObject, @MainActor CLLocationManagerDelegat
     let longitude = (location.coordinate.longitude * 100).rounded() / 100
     let approximateLocation = CLLocation(latitude: latitude, longitude: longitude)
     // A place name is optional: a geocoder outage must not prevent coordinate-based weather.
-    let place = try? await geocoder.reverseGeocodeLocation(approximateLocation, preferredLocale: .current).first
+    let request = MKReverseGeocodingRequest(location: approximateLocation)
+    request?.preferredLocale = .current
+    geocodingRequest = request
+    defer { geocodingRequest = nil }
+    let mapItem = try? await request?.mapItems.first
     try Task.checkCancellation()
+    let address = mapItem?.addressRepresentations
     return WeatherCity(
       id: WeatherCity.currentLocationID,
-      name: place?.locality ?? place?.subAdministrativeArea ?? String(appLocalized: "当前位置"),
+      name: address?.cityName ?? mapItem?.name ?? String(appLocalized: "当前位置"),
       latitude: latitude,
       longitude: longitude,
-      country: place?.country,
-      admin1: place?.administrativeArea,
-      timezone: place?.timeZone?.identifier
+      country: address?.regionName,
+      admin1: nil,
+      timezone: mapItem?.timeZone?.identifier
     )
   }
 
