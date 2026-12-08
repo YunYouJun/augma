@@ -247,6 +247,8 @@ struct YunleTodoError: LocalizedError, Sendable {
     case (_, "quota_exceeded"), (402, _):
       String(appLocalized: "账号附件存储空间已满。")
     case (429, _): String(appLocalized: "操作过于频繁，请稍后重试。")
+    case (408, _), (504, _), (524, _):
+      String(appLocalized: "云乐坊服务响应超时，请稍后重试。")
     case (400, _): String(appLocalized: "请求内容无效或过长。")
     default: String(appLocalized: "暂时无法连接云乐坊待办，请稍后重试。")
     }
@@ -304,12 +306,18 @@ struct YunleTodoClient: Sendable {
   static let api = URL(string: "https://todo-api.yunle.fun")!
   #endif
   static let web = URL(string: "https://todo.yunle.fun")!
+  static let defaultRequestTimeout: TimeInterval = 20
+  static let defaultResourceTimeout: TimeInterval = 30
+  static let microsoftSyncRequestTimeout: TimeInterval = 180
+  static let microsoftSyncResourceTimeout: TimeInterval = 240
   var transport: @Sendable (URLRequest) async throws -> (Data, URLResponse)
+  var microsoftSyncTransport: @Sendable (URLRequest) async throws -> (Data, URLResponse)
   var objectTransport: @Sendable (URLRequest) async throws -> (Data, URLResponse)
   let allowedObjectHosts: Set<String>
   private let objectStreamTransport: (@Sendable (URLRequest, Int) async throws -> (Data, URLResponse))?
 
   init(transport: (@Sendable (URLRequest) async throws -> (Data, URLResponse))? = nil,
+       microsoftSyncTransport: (@Sendable (URLRequest) async throws -> (Data, URLResponse))? = nil,
        objectTransport: (@Sendable (URLRequest) async throws -> (Data, URLResponse))? = nil,
        objectSessionConfiguration: URLSessionConfiguration? = nil,
        allowedObjectHosts: Set<String> = YunleTodoClient.defaultAllowedObjectHosts) {
@@ -322,10 +330,25 @@ struct YunleTodoClient: Sendable {
       config.httpShouldSetCookies = false
       config.urlCredentialStorage = nil
       config.urlCache = nil
-      config.timeoutIntervalForRequest = 20
-      config.timeoutIntervalForResource = 30
+      config.timeoutIntervalForRequest = Self.defaultRequestTimeout
+      config.timeoutIntervalForResource = Self.defaultResourceTimeout
       let session = URLSession(configuration: config, delegate: TodoRedirectPolicy(), delegateQueue: nil)
       self.transport = { try await session.data(for: $0) }
+    }
+
+    if let microsoftSyncTransport {
+      self.microsoftSyncTransport = microsoftSyncTransport
+    } else if let transport {
+      self.microsoftSyncTransport = transport
+    } else {
+      let config = URLSessionConfiguration.ephemeral
+      config.httpShouldSetCookies = false
+      config.urlCredentialStorage = nil
+      config.urlCache = nil
+      config.timeoutIntervalForRequest = Self.microsoftSyncRequestTimeout
+      config.timeoutIntervalForResource = Self.microsoftSyncResourceTimeout
+      let session = URLSession(configuration: config, delegate: TodoRedirectPolicy(), delegateQueue: nil)
+      self.microsoftSyncTransport = { try await session.data(for: $0) }
     }
 
     if let objectTransport {
@@ -672,7 +695,9 @@ struct YunleTodoClient: Sendable {
       token: access,
       method: "POST",
       data: payload,
-      expectedSubject: uid
+      expectedSubject: uid,
+      timeoutInterval: Self.microsoftSyncRequestTimeout,
+      useTransport: microsoftSyncTransport
     )
   }
 
@@ -695,8 +720,13 @@ struct YunleTodoClient: Sendable {
   }
 
   private func request<T: Decodable>(_ url: URL, token: String, method: String? = nil, data: Data? = nil,
-                                     expectedSubject: String? = nil) async throws -> T {
+                                     expectedSubject: String? = nil,
+                                     timeoutInterval: TimeInterval? = nil,
+                                     useTransport: (@Sendable (URLRequest) async throws -> (Data, URLResponse))? = nil) async throws -> T {
     var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+    if let timeoutInterval {
+      request.timeoutInterval = timeoutInterval
+    }
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
     if let method {
@@ -709,7 +739,14 @@ struct YunleTodoClient: Sendable {
       request.httpBody = data
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     }
-    let (body, response) = try await transport(request)
+    let activeTransport = useTransport ?? transport
+    let (body, response): (Data, URLResponse)
+    do {
+      (body, response) = try await activeTransport(request)
+    } catch let urlError as URLError {
+      Self.logger.error("Transport URLError code=\(urlError.code.rawValue) on \(url.path, privacy: .public)")
+      throw urlError
+    }
     guard let status = (response as? HTTPURLResponse)?.statusCode else { throw YunleTodoError(status: 502, code: nil) }
     guard (200..<300).contains(status) else {
       let code = (try? JSONDecoder().decode(Failure.self, from: body))?.error

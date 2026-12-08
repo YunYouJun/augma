@@ -7290,6 +7290,580 @@ extension YunleTodoTests {
     XCTAssertFalse(store.pendingMicrosoftBrowserConnect)
   }
 
+  func testMicrosoftTodoSyncUsesDedicatedLongTimeoutRequest() async throws {
+    actor CallLog {
+      var defaultRequests: [(method: String, path: String, timeout: TimeInterval)] = []
+      var microsoftSyncRequests: [(method: String, path: String, timeout: TimeInterval)] = []
+      func recordDefault(_ request: URLRequest) {
+        defaultRequests.append((request.httpMethod ?? "GET", request.url?.path ?? "", request.timeoutInterval))
+      }
+      func recordSync(_ request: URLRequest) {
+        microsoftSyncRequests.append((request.httpMethod ?? "GET", request.url?.path ?? "", request.timeoutInterval))
+      }
+    }
+    let log = CallLog()
+
+    let client = YunleTodoClient(
+      transport: { request in
+        await log.recordDefault(request)
+        let headers = ["Yunle-Todo-Subject": "user-ms"]
+        let json = """
+        {"enabled":true,"connected":true,"includeCompleted":false,"connectedAt":null,"lastSyncedAt":null,"lastSyncSummary":null}
+        """
+        return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+      },
+      microsoftSyncTransport: { request in
+        await log.recordSync(request)
+        let headers = ["Yunle-Todo-Subject": "user-ms"]
+        let json = """
+        {"syncedAt":"2026-12-08T08:00:00.000Z","newLists":0,"newTasks":1,"skippedDuplicates":0,"filteredCompleted":0,"oversizedTasks":0}
+        """
+        return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+      }
+    )
+
+    _ = try await client.microsoftTodoStatus(access: "access-token-123456", uid: "user-ms")
+    let summary = try await client.syncMicrosoftTodo(includeCompleted: false, access: "access-token-123456", uid: "user-ms")
+    XCTAssertEqual(summary.newTasks, 1)
+
+    let defaultCalls = await log.defaultRequests
+    let syncCalls = await log.microsoftSyncRequests
+    XCTAssertEqual(defaultCalls.count, 1)
+    XCTAssertEqual(defaultCalls.first?.path, "/v1/integrations/microsoft-todo/status")
+    XCTAssertEqual(syncCalls.count, 1)
+    XCTAssertEqual(syncCalls.first?.method, "POST")
+    XCTAssertEqual(syncCalls.first?.path, "/v1/integrations/microsoft-todo/sync")
+    XCTAssertEqual(syncCalls.first?.timeout, YunleTodoClient.microsoftSyncRequestTimeout)
+
+    let resources = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appending(path: "Localization")
+    NativeLocalization.$context.withValue(.init(language: "zh-CN", resources: resources)) {
+      XCTAssertEqual(YunleTodoError(status: 408, code: nil).localizedDescription, "云乐坊服务响应超时，请稍后重试。")
+      XCTAssertEqual(YunleTodoError(status: 504, code: nil).localizedDescription, "云乐坊服务响应超时，请稍后重试。")
+      XCTAssertEqual(YunleTodoError(status: 524, code: nil).localizedDescription, "云乐坊服务响应超时，请稍后重试。")
+    }
+  }
+
+  @MainActor
+  func testStoreSyncMicrosoftTodoRecoversWhenServerFinishesAfterTimeout() async throws {
+    final class Vault: YunleAccountStorage {
+      var stored: YunleAccount?
+      func load() throws -> YunleAccount? { stored }
+      func save(_ account: YunleAccount) throws { stored = account }
+      func remove() throws { stored = nil }
+    }
+
+    actor MockServer {
+      enum SyncTimeoutKind: Sendable { case urlTimedOut, gateway504 }
+      let timeoutKind: SyncTimeoutKind
+      var statusProbeCount = 0
+      var nextCursor = 0
+      var tasks: [(id: UUID, title: String)] = []
+
+      init(timeoutKind: SyncTimeoutKind) {
+        self.timeoutKind = timeoutKind
+      }
+
+      func handle(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
+        let method = request.httpMethod ?? "GET"
+        let path = request.url?.path ?? ""
+        let headers = ["Yunle-Todo-Subject": "user-ms"]
+
+        if method == "GET", path == "/v1/integrations/microsoft-todo/status" {
+          statusProbeCount += 1
+          let json: String
+          if statusProbeCount == 1 {
+            // Initial status fetch: already connected, old lastSyncedAt
+            json = """
+            {"enabled":true,"connected":true,"includeCompleted":false,"connectedAt":"2026-12-08T07:00:00.000Z","lastSyncedAt":"2026-12-08T07:00:00.000Z","lastSyncSummary":null}
+            """
+          } else if statusProbeCount == 2 {
+            // First recovery probe: still importing, old lastSyncedAt
+            json = """
+            {"enabled":true,"connected":true,"includeCompleted":false,"connectedAt":"2026-12-08T07:00:00.000Z","lastSyncedAt":"2026-12-08T07:00:00.000Z","lastSyncSummary":null}
+            """
+          } else {
+            // Second recovery probe: backend finished import
+            if tasks.isEmpty {
+              tasks.append((id: UUID(), title: "Recovered After Timeout"))
+              nextCursor = 1
+            }
+            json = """
+            {"enabled":true,"connected":true,"includeCompleted":false,"connectedAt":"2026-12-08T07:00:00.000Z","lastSyncedAt":"2026-12-08T08:05:00.000Z","lastSyncSummary":{"syncedAt":"2026-12-08T08:05:00.000Z","newLists":1,"newTasks":2,"skippedDuplicates":0,"filteredCompleted":0,"oversizedTasks":0}}
+            """
+          }
+          return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+
+        if method == "POST", path == "/v1/integrations/microsoft-todo/sync" {
+          switch timeoutKind {
+          case .urlTimedOut:
+            throw URLError(.timedOut)
+          case .gateway504:
+            return (Data(#"{"error":"gateway_timeout"}"#.utf8), HTTPURLResponse(url: request.url!, statusCode: 504, httpVersion: nil, headerFields: headers)!)
+          }
+        }
+
+        if method == "GET", path == "/v1/todos/sync" {
+          let cursorParam = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+            .queryItems?
+            .first(where: { $0.name == "cursor" })?
+            .value ?? "0"
+          let requestedCursor = Int(cursorParam) ?? 0
+          let itemsJSON: String
+          if requestedCursor < nextCursor, let latest = tasks.last {
+            itemsJSON = """
+            [{"id":"\(latest.id.uuidString.lowercased())","kind":"task","version":1,"deletedAt":null,"value":{"title":"\(latest.title)","status":"notStarted","importance":"normal"}}]
+            """
+          } else {
+            itemsJSON = "[]"
+          }
+          let json = """
+          {"records":\(itemsJSON),"cursor":"\(nextCursor)","hasMore":false}
+          """
+          return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+
+        throw URLError(.badURL)
+      }
+    }
+
+    for kind in [MockServer.SyncTimeoutKind.urlTimedOut, .gateway504] {
+      let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+      let suite = UUID().uuidString
+      let defaults = UserDefaults(suiteName: suite)!
+      defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }
+
+      let vault = Vault()
+      vault.stored = YunleAccount(
+        uid: "user-ms",
+        label: "ms-user",
+        access: "access-token-ms-123456",
+        refresh: "refresh-token-ms-123456",
+        expires: .now.addingTimeInterval(3600),
+        issuer: YunleTodoOAuth.issuer,
+        clientID: YunleTodoOAuth.clientID
+      )
+
+      let server = MockServer(timeoutKind: kind)
+      let client = YunleTodoClient(transport: { request in
+        try await server.handle(request)
+      })
+      let store = YunleTodoStore(
+        defaults: defaults,
+        vault: vault,
+        client: client,
+        pendingDirectory: directory,
+        reminders: TodoReminderScheduler(enabled: false)
+      )
+      store.microsoftSyncRecoveryDelays = [.zero, .zero]
+
+      await store.syncMicrosoftTodo()
+      XCTAssertFalse(store.microsoftBannerIsError)
+      XCTAssertEqual(store.microsoftStatus?.lastSyncSummary?.newTasks, 2)
+      XCTAssertTrue(store.records.values.contains(where: { $0.title == "Recovered After Timeout" }))
+    }
+  }
+
+  @MainActor
+  func testStoreSyncMicrosoftTodoTimeoutFallbackPullsPartialTasksAndShowsClearError() async throws {
+    final class Vault: YunleAccountStorage {
+      var stored: YunleAccount?
+      func load() throws -> YunleAccount? { stored }
+      func save(_ account: YunleAccount) throws { stored = account }
+      func remove() throws { stored = nil }
+    }
+
+    actor MockServer {
+      let partialTaskID = UUID()
+      func handle(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
+        let method = request.httpMethod ?? "GET"
+        let path = request.url?.path ?? ""
+        let headers = ["Yunle-Todo-Subject": "user-ms"]
+
+        if method == "GET", path == "/v1/integrations/microsoft-todo/status" {
+          let json = """
+          {"enabled":true,"connected":true,"includeCompleted":false,"connectedAt":"2026-12-08T07:00:00.000Z","lastSyncedAt":"2026-12-08T07:00:00.000Z","lastSyncSummary":null}
+          """
+          return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+
+        if method == "POST", path == "/v1/integrations/microsoft-todo/sync" {
+          throw URLError(.timedOut)
+        }
+
+        if method == "GET", path == "/v1/todos/sync" {
+          let cursorParam = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+            .queryItems?
+            .first(where: { $0.name == "cursor" })?
+            .value ?? "0"
+          let requestedCursor = Int(cursorParam) ?? 0
+          let itemsJSON: String
+          if requestedCursor == 0 {
+            itemsJSON = """
+            [{"id":"\(partialTaskID.uuidString.lowercased())","kind":"task","version":1,"deletedAt":null,"value":{"title":"Partial Imported Task","status":"notStarted","importance":"normal"}}]
+            """
+          } else {
+            itemsJSON = "[]"
+          }
+          let json = """
+          {"records":\(itemsJSON),"cursor":"1","hasMore":false}
+          """
+          return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+
+        throw URLError(.badURL)
+      }
+    }
+
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }
+
+    let vault = Vault()
+    vault.stored = YunleAccount(
+      uid: "user-ms",
+      label: "ms-user",
+      access: "access-token-ms-123456",
+      refresh: "refresh-token-ms-123456",
+      expires: .now.addingTimeInterval(3600),
+      issuer: YunleTodoOAuth.issuer,
+      clientID: YunleTodoOAuth.clientID
+    )
+
+    let server = MockServer()
+    let client = YunleTodoClient(transport: { request in
+      try await server.handle(request)
+    })
+    let store = YunleTodoStore(
+      defaults: defaults,
+      vault: vault,
+      client: client,
+      pendingDirectory: directory,
+      reminders: TodoReminderScheduler(enabled: false)
+    )
+    store.microsoftSyncRecoveryDelays = [.zero]
+
+    let resources = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appending(path: "Localization")
+    await NativeLocalization.$context.withValue(.init(language: "zh-CN", resources: resources)) {
+      await store.syncMicrosoftTodo()
+      XCTAssertTrue(store.microsoftBannerIsError)
+      XCTAssertEqual(store.microsoftBannerTone, .error)
+      XCTAssertEqual(store.microsoftBannerAction, .refreshAndRetry)
+      XCTAssertEqual(store.microsoftBannerMessage?.contains("同步微软 To Do 超时"), true)
+      XCTAssertTrue(store.records.values.contains(where: { $0.title == "Partial Imported Task" }))
+    }
+  }
+
+  @MainActor
+  func testStoreConnectMicrosoftTodoTimeoutShowsConnectionTimeoutError() async throws {
+    final class Vault: YunleAccountStorage {
+      var stored: YunleAccount?
+      func load() throws -> YunleAccount? { stored }
+      func save(_ account: YunleAccount) throws { stored = account }
+      func remove() throws { stored = nil }
+    }
+
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }
+
+    let vault = Vault()
+    vault.stored = YunleAccount(
+      uid: "user-ms",
+      label: "ms-user",
+      access: "access-token-ms-123456",
+      refresh: "refresh-token-ms-123456",
+      expires: .now.addingTimeInterval(3600),
+      issuer: YunleTodoOAuth.issuer,
+      clientID: YunleTodoOAuth.clientID
+    )
+
+    let client = YunleTodoClient(transport: { _ in
+      throw URLError(.timedOut)
+    })
+    let store = YunleTodoStore(
+      defaults: defaults,
+      vault: vault,
+      client: client,
+      pendingDirectory: directory,
+      reminders: TodoReminderScheduler(enabled: false)
+    )
+
+    let resources = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appending(path: "Localization")
+    await NativeLocalization.$context.withValue(.init(language: "zh-CN", resources: resources)) {
+      await store.syncMicrosoftTodo()
+      XCTAssertTrue(store.microsoftBannerIsError)
+      XCTAssertEqual(store.microsoftBannerTone, .error)
+      XCTAssertEqual(store.microsoftBannerAction, .retryOnly)
+      XCTAssertEqual(store.microsoftBannerMessage, String(appLocalized: "连接云乐坊服务超时，请检查网络或代理设置后重试。"))
+    }
+  }
+
+  @MainActor
+  func testStoreMicrosoftBannerTonesActionsAndAutoDismiss() async throws {
+    final class Vault: YunleAccountStorage {
+      var stored: YunleAccount?
+      func load() throws -> YunleAccount? { stored }
+      func save(_ account: YunleAccount) throws { stored = account }
+      func remove() throws { stored = nil }
+    }
+
+    actor MockServer {
+      var connected = false
+      var tasks: [(id: UUID, title: String)] = []
+
+      func setConnected(_ value: Bool) { connected = value }
+      func addSyncedTask(title: String) {
+        tasks.append((id: UUID(), title: title))
+      }
+
+      func handle(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
+        let method = request.httpMethod ?? "GET"
+        let path = request.url?.path ?? ""
+        let headers = ["Yunle-Todo-Subject": "user-ms"]
+
+        if method == "GET", path == "/v1/integrations/microsoft-todo/status" {
+          let summaryJSON = connected
+            ? #"{"syncedAt":"2026-12-08T08:30:00.000Z","newLists":0,"newTasks":1,"skippedDuplicates":0,"filteredCompleted":0,"oversizedTasks":0}"#
+            : "null"
+          let json = """
+          {"enabled":true,"connected":\(connected ? "true" : "false"),"includeCompleted":false,"connectedAt":null,"lastSyncedAt":\(connected ? #""2026-12-08T08:30:00.000Z""# : "null"),"lastSyncSummary":\(summaryJSON)}
+          """
+          return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+
+        if method == "POST", path == "/v1/integrations/microsoft-todo/connect" {
+          let json = #"{"authorizeUrl":"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?state=ux-test"}"#
+          return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+
+        if method == "GET", path == "/v1/todos/sync" {
+          let cursorParam = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+            .queryItems?
+            .first(where: { $0.name == "cursor" })?
+            .value ?? "0"
+          let requestedCursor = Int(cursorParam) ?? 0
+          let itemsJSON: String
+          if requestedCursor == 0, let latest = tasks.last {
+            itemsJSON = """
+            [{"id":"\(latest.id.uuidString.lowercased())","kind":"task","version":1,"deletedAt":null,"value":{"title":"\(latest.title)","status":"notStarted","importance":"normal"}}]
+            """
+          } else {
+            itemsJSON = "[]"
+          }
+          let json = """
+          {"records":\(itemsJSON),"cursor":"\(tasks.count)","hasMore":false}
+          """
+          return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+
+        throw URLError(.badURL)
+      }
+    }
+
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }
+
+    let vault = Vault()
+    vault.stored = YunleAccount(
+      uid: "user-ms",
+      label: "ms-user",
+      access: "access-token-ms-123456",
+      refresh: "refresh-token-ms-123456",
+      expires: .now.addingTimeInterval(3600),
+      issuer: YunleTodoOAuth.issuer,
+      clientID: YunleTodoOAuth.clientID
+    )
+
+    let server = MockServer()
+    let client = YunleTodoClient(transport: { request in
+      try await server.handle(request)
+    })
+    let store = YunleTodoStore(
+      defaults: defaults,
+      vault: vault,
+      client: client,
+      pendingDirectory: directory,
+      reminders: TodoReminderScheduler(enabled: false),
+      openExternalURL: { _ in }
+    )
+    store.microsoftBannerAutoDismissDelay = .milliseconds(40)
+
+    let resources = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appending(path: "Localization")
+
+    await NativeLocalization.$context.withValue(.init(language: "zh-CN", resources: resources)) {
+      await store.syncMicrosoftTodo()
+      XCTAssertEqual(store.microsoftBannerTone, .info)
+      XCTAssertEqual(store.microsoftBannerAction, .checkAuthorization)
+      XCTAssertFalse(store.microsoftBannerIsError)
+
+      await store.checkMicrosoftAuthorizationStatus()
+      XCTAssertEqual(store.microsoftBannerTone, .info)
+      XCTAssertEqual(store.microsoftBannerAction, .checkAuthorization)
+      XCTAssertEqual(store.microsoftBannerMessage, "尚未检测到微软授权完成，请在浏览器完成登录后再试。")
+
+      await server.setConnected(true)
+      await server.addSyncedTask(title: "Authorized Sync Task")
+      await store.checkMicrosoftAuthorizationStatus()
+      XCTAssertEqual(store.microsoftBannerTone, .success)
+      XCTAssertEqual(store.microsoftBannerAction, .none)
+      XCTAssertNotNil(store.microsoftBannerMessage)
+      XCTAssertTrue(store.records.values.contains(where: { $0.title == "Authorized Sync Task" }))
+
+      let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+      while store.microsoftBannerMessage != nil, ContinuousClock.now < deadline {
+        try? await Task.sleep(for: .milliseconds(15))
+      }
+      XCTAssertNil(store.microsoftBannerMessage)
+    }
+  }
+
+  @MainActor
+  func testStoreCancelMicrosoftSyncCancelsInFlightRequestAndAllowsRefresh() async throws {
+    final class Vault: YunleAccountStorage {
+      var stored: YunleAccount?
+      func load() throws -> YunleAccount? { stored }
+      func save(_ account: YunleAccount) throws { stored = account }
+      func remove() throws { stored = nil }
+    }
+
+    actor MockServer {
+      var syncRequestStarted = false
+      var backgroundTaskAdded = false
+      let taskID = UUID()
+
+      func markSyncStarted() { syncRequestStarted = true }
+      func enableBackgroundTask() { backgroundTaskAdded = true }
+
+      func handle(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let method = request.httpMethod ?? "GET"
+        let path = request.url?.path ?? ""
+        let headers = ["Yunle-Todo-Subject": "user-ms"]
+
+        if method == "GET", path == "/v1/integrations/microsoft-todo/status" {
+          let json = """
+          {"enabled":true,"connected":true,"includeCompleted":false,"connectedAt":"2026-12-08T07:00:00.000Z","lastSyncedAt":"2026-12-08T08:40:00.000Z","lastSyncSummary":null}
+          """
+          return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+
+        if method == "POST", path == "/v1/integrations/microsoft-todo/sync" {
+          markSyncStarted()
+          try await Task.sleep(for: .seconds(30))
+          let json = #"{"syncedAt":"2026-12-08T08:45:00.000Z","newLists":0,"newTasks":0,"skippedDuplicates":0,"filteredCompleted":0,"oversizedTasks":0}"#
+          return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+
+        if method == "GET", path == "/v1/todos/sync" {
+          let cursorParam = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+            .queryItems?
+            .first(where: { $0.name == "cursor" })?
+            .value ?? "0"
+          let requestedCursor = Int(cursorParam) ?? 0
+          let itemsJSON: String
+          if backgroundTaskAdded, requestedCursor == 0 {
+            itemsJSON = """
+            [{"id":"\(taskID.uuidString.lowercased())","kind":"task","version":1,"deletedAt":null,"value":{"title":"Background Imported After Cancel","status":"notStarted","importance":"normal"}}]
+            """
+          } else {
+            itemsJSON = "[]"
+          }
+          let json = """
+          {"records":\(itemsJSON),"cursor":"\(backgroundTaskAdded ? 1 : 0)","hasMore":false}
+          """
+          return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+
+        throw URLError(.badURL)
+      }
+    }
+
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }
+
+    let vault = Vault()
+    vault.stored = YunleAccount(
+      uid: "user-ms",
+      label: "ms-user",
+      access: "access-token-ms-123456",
+      refresh: "refresh-token-ms-123456",
+      expires: .now.addingTimeInterval(3600),
+      issuer: YunleTodoOAuth.issuer,
+      clientID: YunleTodoOAuth.clientID
+    )
+
+    let server = MockServer()
+    let client = YunleTodoClient(transport: { request in
+      try await server.handle(request)
+    })
+    let store = YunleTodoStore(
+      defaults: defaults,
+      vault: vault,
+      client: client,
+      pendingDirectory: directory,
+      reminders: TodoReminderScheduler(enabled: false)
+    )
+    store.microsoftBannerAutoDismissDelay = nil
+
+    let resources = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appending(path: "Localization")
+
+    await NativeLocalization.$context.withValue(.init(language: "zh-CN", resources: resources)) {
+      let syncTask = Task { await store.syncMicrosoftTodo() }
+
+      let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+      while await !server.syncRequestStarted, ContinuousClock.now < deadline {
+        try? await Task.sleep(for: .milliseconds(10))
+      }
+      let started = await server.syncRequestStarted
+      XCTAssertTrue(started)
+      XCTAssertTrue(store.syncingMicrosoft)
+      XCTAssertEqual(store.microsoftBannerTone, .progress)
+      XCTAssertEqual(store.microsoftBannerAction, .cancelSync)
+
+      store.cancelMicrosoftSync()
+      XCTAssertFalse(store.syncingMicrosoft)
+      XCTAssertEqual(store.microsoftBannerTone, .info)
+      XCTAssertEqual(store.microsoftBannerAction, .refreshAndRetry)
+      XCTAssertEqual(store.microsoftBannerMessage, "已取消等待微软 To Do 同步。若服务端已在后台导入，可稍后点击「刷新列表」。")
+
+      await syncTask.value
+      XCTAssertEqual(store.microsoftBannerTone, .info)
+      XCTAssertEqual(store.microsoftBannerMessage, "已取消等待微软 To Do 同步。若服务端已在后台导入，可稍后点击「刷新列表」。")
+
+      await server.enableBackgroundTask()
+      await store.refreshAfterMicrosoftSync()
+      XCTAssertEqual(store.microsoftBannerTone, .success)
+      XCTAssertEqual(store.microsoftBannerMessage, "已刷新云端待办列表。")
+      XCTAssertTrue(store.records.values.contains(where: { $0.title == "Background Imported After Cancel" }))
+    }
+  }
+
   @MainActor
   func testAttachmentQuotaFetchRefreshDeleteAndUnavailable() async throws {
     final class Vault: YunleAccountStorage {

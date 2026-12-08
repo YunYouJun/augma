@@ -225,10 +225,27 @@ final class YunleTodoStore: ObservableObject {
   @Published var pendingFocusScope: TodoScope?
   @Published var pendingShowAbout = false
   @Published var undoRecurringBanner: TodoRecurringUndoBanner?
+  enum MicrosoftBannerTone: Equatable, Sendable {
+    case progress
+    case info
+    case success
+    case error
+  }
+
+  enum MicrosoftBannerActionKind: Equatable, Sendable {
+    case none
+    case cancelSync
+    case checkAuthorization
+    case retryOnly
+    case refreshAndRetry
+  }
+
   @Published private(set) var microsoftStatus: YunleMicrosoftStatus?
   @Published private(set) var syncingMicrosoft = false
   @Published private(set) var microsoftBannerMessage: String?
   @Published private(set) var microsoftBannerIsError = false
+  @Published private(set) var microsoftBannerTone: MicrosoftBannerTone = .info
+  @Published private(set) var microsoftBannerAction: MicrosoftBannerActionKind = .none
   @Published private(set) var pendingMicrosoftBrowserConnect = false
 
   /// Persistent default list ID for Quick Capture (`YunleCaptureControls`).
@@ -280,6 +297,9 @@ final class YunleTodoStore: ObservableObject {
   private var profileRefreshTask: Task<Void, Never>?
   private var lastProfileAttemptAt: Date?
   private var microsoftStatusTask: Task<Void, Never>?
+  private var activeMicrosoftSyncTask: Task<Void, Never>?
+  private var activeMicrosoftSyncID: UUID?
+  private var microsoftBannerAutoDismissTask: Task<Void, Never>?
   private var microsoftLastStatusFetchAt: Date?
   private var microsoftLastStatusRevision: UUID?
   private static let microsoftStatusTTL: TimeInterval = 5 * 60
@@ -343,6 +363,8 @@ final class YunleTodoStore: ObservableObject {
   private var inFlightAttachmentCleanupTasks: [String: Task<Bool, Never>] = [:]
   var onEnterTaskSerializationWaitForTesting: (@MainActor (UUID) -> Void)?
   var onJoinExistingDrainForTesting: (@MainActor () -> Void)?
+  var microsoftSyncRecoveryDelays: [Duration] = [.seconds(3), .seconds(5), .seconds(8)]
+  var microsoftBannerAutoDismissDelay: Duration? = .seconds(6)
   private static let maxMemoryFallbackBytes = 64 * 1024 * 1024
 
   init(defaults: UserDefaults = .standard,
@@ -585,12 +607,16 @@ final class YunleTodoStore: ObservableObject {
     lastProfileAttemptAt = nil
     microsoftStatusTask?.cancel()
     microsoftStatusTask = nil
+    activeMicrosoftSyncTask?.cancel()
+    activeMicrosoftSyncTask = nil
+    activeMicrosoftSyncID = nil
+    microsoftBannerAutoDismissTask?.cancel()
+    microsoftBannerAutoDismissTask = nil
     microsoftLastStatusFetchAt = nil
     microsoftLastStatusRevision = nil
     microsoftStatus = nil
     syncingMicrosoft = false
-    microsoftBannerMessage = nil
-    microsoftBannerIsError = false
+    setMicrosoftBanner(nil)
     pendingMicrosoftBrowserConnect = false
     quotaRefreshTask?.task.cancel()
     quotaRefreshTask = nil
@@ -1491,9 +1517,96 @@ final class YunleTodoStore: ObservableObject {
 
   // MARK: - Microsoft To Do Server Integration
 
+  private func setMicrosoftBanner(_ message: String?,
+                                  tone: MicrosoftBannerTone = .info,
+                                  action: MicrosoftBannerActionKind = .none) {
+    microsoftBannerAutoDismissTask?.cancel()
+    microsoftBannerAutoDismissTask = nil
+    microsoftBannerMessage = message
+    if let message {
+      microsoftBannerTone = tone
+      microsoftBannerIsError = (tone == .error)
+      microsoftBannerAction = action
+      if tone == .success, let delay = microsoftBannerAutoDismissDelay {
+        let expectedRevision = revision
+        let expectedMessage = message
+        microsoftBannerAutoDismissTask = Task { @MainActor [weak self] in
+          if delay > .zero {
+            try? await Task.sleep(for: delay)
+          }
+          guard let self,
+                !Task.isCancelled,
+                self.revision == expectedRevision,
+                self.microsoftBannerMessage == expectedMessage,
+                self.microsoftBannerTone == .success else { return }
+          self.dismissMicrosoftBanner()
+        }
+      }
+    } else {
+      microsoftBannerTone = .info
+      microsoftBannerIsError = false
+      microsoftBannerAction = .none
+    }
+  }
+
   func dismissMicrosoftBanner() {
-    microsoftBannerMessage = nil
-    microsoftBannerIsError = false
+    setMicrosoftBanner(nil)
+  }
+
+  func cancelMicrosoftSync() {
+    guard syncingMicrosoft || activeMicrosoftSyncTask != nil else { return }
+    activeMicrosoftSyncTask?.cancel()
+    activeMicrosoftSyncTask = nil
+    activeMicrosoftSyncID = nil
+    syncingMicrosoft = false
+    setMicrosoftBanner(
+      String(appLocalized: "已取消等待微软 To Do 同步。若服务端已在后台导入，可稍后点击「刷新列表」。"),
+      tone: .info,
+      action: .refreshAndRetry
+    )
+  }
+
+  func checkMicrosoftAuthorizationStatus() async {
+    restore()
+    guard connected, !syncingMicrosoft else { return }
+    let expectedRevision = revision
+    await refreshMicrosoftStatus(force: true)
+    guard revision == expectedRevision else { return }
+    if microsoftStatus?.connected != true {
+      setMicrosoftBanner(
+        String(appLocalized: "尚未检测到微软授权完成，请在浏览器完成登录后再试。"),
+        tone: .info,
+        action: .checkAuthorization
+      )
+    }
+  }
+
+  func refreshAfterMicrosoftSync() async {
+    restore()
+    guard connected, !syncingMicrosoft else { return }
+    let expectedRevision = revision
+    setMicrosoftBanner(
+      String(appLocalized: "正在刷新云端待办与微软同步状态…"),
+      tone: .progress,
+      action: .none
+    )
+    await refreshMicrosoftStatus(force: true)
+    guard revision == expectedRevision else { return }
+    let pulled = await sync()
+    guard revision == expectedRevision else { return }
+    if pulled {
+      setMicrosoftBanner(
+        String(appLocalized: "已刷新云端待办列表。"),
+        tone: .success,
+        action: .none
+      )
+    } else {
+      setMicrosoftBanner(
+        String(appLocalized: "拉取云端列表失败，请稍后重试。"),
+        tone: .error,
+        action: .refreshAndRetry
+      )
+    }
   }
 
   func refreshMicrosoftStatus(force: Bool = false) async {
@@ -1539,24 +1652,39 @@ final class YunleTodoStore: ObservableObject {
           if hadPendingConnect {
             let pulled = await self.sync()
             guard self.revision == expectedRevision else { return }
-            self.microsoftBannerIsError = !pulled
             if !pulled {
-              self.microsoftBannerMessage = String(appLocalized: "已完成微软账号绑定，但拉取最新待办失败，请点击同步重试。")
+              self.setMicrosoftBanner(
+                String(appLocalized: "已完成微软账号绑定，但拉取最新待办失败，请点击同步重试。"),
+                tone: .error,
+                action: .refreshAndRetry
+              )
             } else if let summary = status.lastSyncSummary, summary.newTasks > 0 {
               if summary.newLists > 0 {
-                self.microsoftBannerMessage = String(
-                  format: String(appLocalized: "已绑定微软 To Do，并同步 %1$d 条新增待办（含 %2$d 个新清单）。"),
-                  summary.newTasks,
-                  summary.newLists
+                self.setMicrosoftBanner(
+                  String(
+                    format: String(appLocalized: "已绑定微软 To Do，并同步 %1$d 条新增待办（含 %2$d 个新清单）。"),
+                    summary.newTasks,
+                    summary.newLists
+                  ),
+                  tone: .success,
+                  action: .none
                 )
               } else {
-                self.microsoftBannerMessage = String(
-                  format: String(appLocalized: "已绑定微软 To Do，并同步 %d 条新增待办。"),
-                  summary.newTasks
+                self.setMicrosoftBanner(
+                  String(
+                    format: String(appLocalized: "已绑定微软 To Do，并同步 %d 条新增待办。"),
+                    summary.newTasks
+                  ),
+                  tone: .success,
+                  action: .none
                 )
               }
             } else {
-              self.microsoftBannerMessage = String(appLocalized: "已绑定微软 To Do 账号。")
+              self.setMicrosoftBanner(
+                String(appLocalized: "已绑定微软 To Do 账号。"),
+                tone: .success,
+                action: .none
+              )
             }
           }
         }
@@ -1571,122 +1699,307 @@ final class YunleTodoStore: ObservableObject {
     }
   }
 
+  private static func isTimeoutError(_ error: any Error) -> Bool {
+    if (error as? URLError)?.code == .timedOut {
+      return true
+    }
+    if let todoError = error as? YunleTodoError {
+      return todoError.status == 408 || todoError.status == 504 || todoError.status == 524
+    }
+    return false
+  }
+
+  private func isCurrentMicrosoftSync(expectedRevision: UUID, syncID: UUID) -> Bool {
+    revision == expectedRevision && activeMicrosoftSyncID == syncID && !Task.isCancelled
+  }
+
+  private func finalizeMicrosoftSync(summary: YunleMicrosoftSyncSummary,
+                                     includeCompleted: Bool,
+                                     connectedAt: String?,
+                                     expectedRevision: UUID,
+                                     syncID: UUID? = nil) async {
+    if let syncID {
+      guard isCurrentMicrosoftSync(expectedRevision: expectedRevision, syncID: syncID) else { return }
+    } else {
+      guard revision == expectedRevision else { return }
+    }
+    pendingMicrosoftBrowserConnect = false
+    microsoftStatus = YunleMicrosoftStatus(
+      enabled: true,
+      connected: true,
+      includeCompleted: includeCompleted,
+      connectedAt: connectedAt ?? summary.syncedAt,
+      lastSyncedAt: summary.syncedAt,
+      lastSyncSummary: summary
+    )
+    microsoftLastStatusFetchAt = .now
+    microsoftLastStatusRevision = expectedRevision
+
+    let pulled = await sync()
+    if let syncID {
+      guard isCurrentMicrosoftSync(expectedRevision: expectedRevision, syncID: syncID) else { return }
+    } else {
+      guard revision == expectedRevision else { return }
+    }
+    if !pulled {
+      if summary.newTasks > 0 {
+        setMicrosoftBanner(
+          String(
+            format: String(appLocalized: "已从微软导入 %d 条新增待办，但拉取本地列表失败，请点击同步刷新。"),
+            summary.newTasks
+          ),
+          tone: .error,
+          action: .refreshAndRetry
+        )
+      } else {
+        setMicrosoftBanner(
+          String(appLocalized: "微软同步检查完成，但拉取云端列表失败，请点击同步重试。"),
+          tone: .error,
+          action: .refreshAndRetry
+        )
+      }
+    } else if summary.newTasks == 0 && summary.newLists == 0 {
+      setMicrosoftBanner(
+        String(appLocalized: "已检查微软 To Do，暂无新增待办。"),
+        tone: .success,
+        action: .none
+      )
+    } else if summary.newLists > 0 {
+      setMicrosoftBanner(
+        String(
+          format: String(appLocalized: "已同步 %1$d 条微软新增待办（含 %2$d 个新清单）。"),
+          summary.newTasks,
+          summary.newLists
+        ),
+        tone: .success,
+        action: .none
+      )
+    } else {
+      setMicrosoftBanner(
+        String(
+          format: String(appLocalized: "已同步 %d 条微软新增待办。"),
+          summary.newTasks
+        ),
+        tone: .success,
+        action: .none
+      )
+    }
+  }
+
+  private func recoverMicrosoftSyncAfterTimeout(previousLastSyncedAt: String?,
+                                                fallbackIncludeCompleted: Bool,
+                                                fallbackConnectedAt: String?,
+                                                expectedRevision: UUID,
+                                                syncID: UUID) async {
+    guard isCurrentMicrosoftSync(expectedRevision: expectedRevision, syncID: syncID) else { return }
+    setMicrosoftBanner(
+      String(appLocalized: "微软 To Do 同步耗时较长，正在确认服务端导入结果…"),
+      tone: .progress,
+      action: .cancelSync
+    )
+
+    let probeDelays: [Duration?] = [nil] + microsoftSyncRecoveryDelays.map(Optional.some)
+    for delay in probeDelays {
+      if let delay, delay > .zero {
+        try? await Task.sleep(for: delay)
+      }
+      guard isCurrentMicrosoftSync(expectedRevision: expectedRevision, syncID: syncID) else { return }
+
+      do {
+        let freshStatus = try await authorized { session in
+          try await client.microsoftTodoStatus(access: session.access, uid: session.uid)
+        }
+        guard isCurrentMicrosoftSync(expectedRevision: expectedRevision, syncID: syncID) else { return }
+        microsoftStatus = freshStatus
+        microsoftLastStatusFetchAt = .now
+        microsoftLastStatusRevision = expectedRevision
+
+        if let newSyncedAt = freshStatus.lastSyncedAt, newSyncedAt != previousLastSyncedAt {
+          if let summary = freshStatus.lastSyncSummary {
+            await finalizeMicrosoftSync(
+              summary: summary,
+              includeCompleted: freshStatus.includeCompleted,
+              connectedAt: freshStatus.connectedAt ?? fallbackConnectedAt,
+              expectedRevision: expectedRevision,
+              syncID: syncID
+            )
+            return
+          } else {
+            pendingMicrosoftBrowserConnect = false
+            let pulled = await sync()
+            guard isCurrentMicrosoftSync(expectedRevision: expectedRevision, syncID: syncID) else { return }
+            if pulled {
+              setMicrosoftBanner(
+                String(appLocalized: "已完成微软 To Do 同步。"),
+                tone: .success,
+                action: .none
+              )
+            } else {
+              setMicrosoftBanner(
+                String(appLocalized: "微软同步检查完成，但拉取云端列表失败，请点击同步重试。"),
+                tone: .error,
+                action: .refreshAndRetry
+              )
+            }
+            return
+          }
+        }
+      } catch let todoError as YunleTodoError {
+        guard isCurrentMicrosoftSync(expectedRevision: expectedRevision, syncID: syncID) else { return }
+        let isAuthFailure = todoError.status == 401
+          || todoError.code == "invalid_grant"
+          || todoError.code == "invalid_token"
+          || todoError.code == "unauthenticated"
+          || todoError.code == "access_token_expired"
+        if isAuthFailure {
+          setMicrosoftBanner(todoError.localizedDescription, tone: .error, action: .retryOnly)
+          return
+        }
+      } catch {
+        // Transient probe failure: keep probing remaining delays unless canceled.
+      }
+    }
+
+    guard isCurrentMicrosoftSync(expectedRevision: expectedRevision, syncID: syncID) else { return }
+    _ = await sync()
+    guard isCurrentMicrosoftSync(expectedRevision: expectedRevision, syncID: syncID) else { return }
+    setMicrosoftBanner(
+      String(appLocalized: "同步微软 To Do 超时（数据较多或微软接口响应较慢）。服务端可能仍在后台导入，请稍后点击同步刷新或重试。"),
+      tone: .error,
+      action: .refreshAndRetry
+    )
+  }
+
   func syncMicrosoftTodo(includeCompleted: Bool? = nil) async {
     restore()
     guard connected, !syncingMicrosoft else { return }
     let expectedRevision = revision
+    let syncID = UUID()
     syncingMicrosoft = true
-    microsoftBannerMessage = nil
-    microsoftBannerIsError = false
-    defer {
-      if revision == expectedRevision {
-        syncingMicrosoft = false
-      }
-    }
-
-    do {
-      let currentStatus: YunleMicrosoftStatus
-      if let cached = microsoftStatus, cached.connected || !cached.enabled {
-        currentStatus = cached
-      } else {
-        let fetched = try await authorized { session in
-          try await client.microsoftTodoStatus(access: session.access, uid: session.uid)
-        }
-        guard revision == expectedRevision else { return }
-        microsoftStatus = fetched
-        microsoftLastStatusFetchAt = .now
-        microsoftLastStatusRevision = expectedRevision
-        currentStatus = fetched
-      }
-
-      guard currentStatus.enabled else {
-        throw YunleTodoError(status: 501, code: "microsoft_integration_unavailable")
-      }
-      guard currentStatus.connected else {
-        await openMicrosoftConnectFlow(
-          includeCompleted: includeCompleted,
-          switchAccount: false,
-          expectedRevision: expectedRevision
-        )
-        return
-      }
-
-      let summary = try await authorized { session in
-        try await client.syncMicrosoftTodo(
-          includeCompleted: includeCompleted,
-          access: session.access,
-          uid: session.uid
-        )
-      }
-      guard revision == expectedRevision else { return }
-      pendingMicrosoftBrowserConnect = false
-      microsoftStatus = YunleMicrosoftStatus(
-        enabled: true,
-        connected: true,
-        includeCompleted: includeCompleted ?? currentStatus.includeCompleted,
-        connectedAt: currentStatus.connectedAt ?? summary.syncedAt,
-        lastSyncedAt: summary.syncedAt,
-        lastSyncSummary: summary
+    activeMicrosoftSyncID = syncID
+    if microsoftStatus?.connected == true {
+      setMicrosoftBanner(
+        String(appLocalized: "正在从微软 To Do 导入新增待办，数据较多时可能需要数十秒…"),
+        tone: .progress,
+        action: .cancelSync
       )
-      microsoftLastStatusFetchAt = .now
-      microsoftLastStatusRevision = expectedRevision
-
-      let pulled = await sync()
-      guard revision == expectedRevision else { return }
-      if !pulled {
-        microsoftBannerIsError = true
-        if summary.newTasks > 0 {
-          microsoftBannerMessage = String(
-            format: String(appLocalized: "已从微软导入 %d 条新增待办，但拉取本地列表失败，请点击同步刷新。"),
-            summary.newTasks
-          )
-        } else {
-          microsoftBannerMessage = String(appLocalized: "微软同步检查完成，但拉取云端列表失败，请点击同步重试。")
-        }
-      } else if summary.newTasks == 0 && summary.newLists == 0 {
-        microsoftBannerIsError = false
-        microsoftBannerMessage = String(appLocalized: "已检查微软 To Do，暂无新增待办。")
-      } else if summary.newLists > 0 {
-        microsoftBannerIsError = false
-        microsoftBannerMessage = String(
-          format: String(appLocalized: "已同步 %1$d 条微软新增待办（含 %2$d 个新清单）。"),
-          summary.newTasks,
-          summary.newLists
-        )
-      } else {
-        microsoftBannerIsError = false
-        microsoftBannerMessage = String(
-          format: String(appLocalized: "已同步 %d 条微软新增待办。"),
-          summary.newTasks
-        )
-      }
-    } catch let todoError as YunleTodoError {
-      guard revision == expectedRevision else { return }
-      if todoError.code == "microsoft_not_connected" || todoError.code == "microsoft_reauth_required" {
-        if let current = microsoftStatus {
-          microsoftStatus = YunleMicrosoftStatus(
-            enabled: current.enabled,
-            connected: false,
-            includeCompleted: current.includeCompleted,
-            connectedAt: nil,
-            lastSyncedAt: current.lastSyncedAt,
-            lastSyncSummary: current.lastSyncSummary
-          )
-        }
-        await openMicrosoftConnectFlow(
-          includeCompleted: includeCompleted,
-          switchAccount: todoError.code == "microsoft_reauth_required",
-          expectedRevision: expectedRevision
-        )
-        return
-      }
-      microsoftBannerIsError = true
-      microsoftBannerMessage = todoError.localizedDescription
-    } catch {
-      guard revision == expectedRevision else { return }
-      microsoftBannerIsError = true
-      microsoftBannerMessage = error.localizedDescription
+    } else {
+      setMicrosoftBanner(
+        String(appLocalized: "正在检查微软 To Do 连接状态…"),
+        tone: .progress,
+        action: .cancelSync
+      )
     }
+
+    let task = Task<Void, Never> { @MainActor [weak self] in
+      guard let self else { return }
+      defer {
+        if self.revision == expectedRevision && self.activeMicrosoftSyncID == syncID {
+          self.syncingMicrosoft = false
+          self.activeMicrosoftSyncID = nil
+          self.activeMicrosoftSyncTask = nil
+        }
+      }
+
+      do {
+        let currentStatus: YunleMicrosoftStatus
+        if let cached = self.microsoftStatus, cached.connected || !cached.enabled {
+          currentStatus = cached
+        } else {
+          let fetched = try await self.authorized { session in
+            try await self.client.microsoftTodoStatus(access: session.access, uid: session.uid)
+          }
+          guard self.isCurrentMicrosoftSync(expectedRevision: expectedRevision, syncID: syncID) else { return }
+          self.microsoftStatus = fetched
+          self.microsoftLastStatusFetchAt = .now
+          self.microsoftLastStatusRevision = expectedRevision
+          currentStatus = fetched
+        }
+
+        guard currentStatus.enabled else {
+          throw YunleTodoError(status: 501, code: "microsoft_integration_unavailable")
+        }
+        guard currentStatus.connected else {
+          await self.openMicrosoftConnectFlow(
+            includeCompleted: includeCompleted,
+            switchAccount: false,
+            expectedRevision: expectedRevision
+          )
+          return
+        }
+
+        self.setMicrosoftBanner(
+          String(appLocalized: "正在从微软 To Do 导入新增待办，数据较多时可能需要数十秒…"),
+          tone: .progress,
+          action: .cancelSync
+        )
+
+        let previousLastSyncedAt = currentStatus.lastSyncedAt
+        let effectiveIncludeCompleted = includeCompleted ?? currentStatus.includeCompleted
+        let summary: YunleMicrosoftSyncSummary
+        do {
+          summary = try await self.authorized { session in
+            try await self.client.syncMicrosoftTodo(
+              includeCompleted: includeCompleted,
+              access: session.access,
+              uid: session.uid
+            )
+          }
+        } catch where Self.isTimeoutError(error) {
+          await self.recoverMicrosoftSyncAfterTimeout(
+            previousLastSyncedAt: previousLastSyncedAt,
+            fallbackIncludeCompleted: effectiveIncludeCompleted,
+            fallbackConnectedAt: currentStatus.connectedAt,
+            expectedRevision: expectedRevision,
+            syncID: syncID
+          )
+          return
+        }
+        guard self.isCurrentMicrosoftSync(expectedRevision: expectedRevision, syncID: syncID) else { return }
+        await self.finalizeMicrosoftSync(
+          summary: summary,
+          includeCompleted: effectiveIncludeCompleted,
+          connectedAt: currentStatus.connectedAt,
+          expectedRevision: expectedRevision,
+          syncID: syncID
+        )
+      } catch let todoError as YunleTodoError {
+        guard self.isCurrentMicrosoftSync(expectedRevision: expectedRevision, syncID: syncID) else { return }
+        if todoError.code == "microsoft_not_connected" || todoError.code == "microsoft_reauth_required" {
+          if let current = self.microsoftStatus {
+            self.microsoftStatus = YunleMicrosoftStatus(
+              enabled: current.enabled,
+              connected: false,
+              includeCompleted: current.includeCompleted,
+              connectedAt: nil,
+              lastSyncedAt: current.lastSyncedAt,
+              lastSyncSummary: current.lastSyncSummary
+            )
+          }
+          await self.openMicrosoftConnectFlow(
+            includeCompleted: includeCompleted,
+            switchAccount: todoError.code == "microsoft_reauth_required",
+            expectedRevision: expectedRevision
+          )
+          return
+        }
+        let message = Self.isTimeoutError(todoError)
+          ? String(appLocalized: "连接云乐坊服务超时，请检查网络或代理设置后重试。")
+          : todoError.localizedDescription
+        self.setMicrosoftBanner(message, tone: .error, action: .retryOnly)
+      } catch {
+        if error is CancellationError || (error as? URLError)?.code == .cancelled {
+          return
+        }
+        guard self.isCurrentMicrosoftSync(expectedRevision: expectedRevision, syncID: syncID) else { return }
+        let message = Self.isTimeoutError(error)
+          ? String(appLocalized: "连接云乐坊服务超时，请检查网络或代理设置后重试。")
+          : error.localizedDescription
+        self.setMicrosoftBanner(message, tone: .error, action: .retryOnly)
+      }
+    }
+    activeMicrosoftSyncTask = task
+    await task.value
   }
 
   func connectMicrosoftTodo(switchAccount: Bool = false, includeCompleted: Bool? = nil) async {
@@ -1694,8 +2007,7 @@ final class YunleTodoStore: ObservableObject {
     guard connected, !syncingMicrosoft else { return }
     let expectedRevision = revision
     syncingMicrosoft = true
-    microsoftBannerMessage = nil
-    microsoftBannerIsError = false
+    setMicrosoftBanner(nil)
     defer {
       if revision == expectedRevision {
         syncingMicrosoft = false
@@ -1713,8 +2025,7 @@ final class YunleTodoStore: ObservableObject {
     guard connected, !syncingMicrosoft else { return }
     let expectedRevision = revision
     syncingMicrosoft = true
-    microsoftBannerMessage = nil
-    microsoftBannerIsError = false
+    setMicrosoftBanner(nil)
     defer {
       if revision == expectedRevision {
         syncingMicrosoft = false
@@ -1738,12 +2049,17 @@ final class YunleTodoStore: ObservableObject {
       }
       microsoftLastStatusFetchAt = .now
       microsoftLastStatusRevision = expectedRevision
-      microsoftBannerIsError = false
-      microsoftBannerMessage = String(appLocalized: "已解绑微软 To Do 账号（已同步的云待办会保留）。")
+      setMicrosoftBanner(
+        String(appLocalized: "已解绑微软 To Do 账号（已同步的云待办会保留）。"),
+        tone: .success,
+        action: .none
+      )
     } catch {
       guard revision == expectedRevision else { return }
-      microsoftBannerIsError = true
-      microsoftBannerMessage = error.localizedDescription
+      let message = Self.isTimeoutError(error)
+        ? String(appLocalized: "连接云乐坊服务超时，请检查网络或代理设置后重试。")
+        : error.localizedDescription
+      setMicrosoftBanner(message, tone: .error, action: .retryOnly)
     }
   }
 
@@ -1763,12 +2079,17 @@ final class YunleTodoStore: ObservableObject {
       guard revision == expectedRevision else { return }
       pendingMicrosoftBrowserConnect = true
       openExternalURL(authorizeURL)
-      microsoftBannerIsError = false
-      microsoftBannerMessage = String(appLocalized: "已在浏览器打开微软授权页，完成授权后返回 Augma 即可自动刷新待办。")
+      setMicrosoftBanner(
+        String(appLocalized: "已在浏览器打开微软授权页，完成授权后返回 Augma 即可自动刷新待办。"),
+        tone: .info,
+        action: .checkAuthorization
+      )
     } catch {
       guard revision == expectedRevision else { return }
-      microsoftBannerIsError = true
-      microsoftBannerMessage = error.localizedDescription
+      let message = Self.isTimeoutError(error)
+        ? String(appLocalized: "连接云乐坊服务超时，请检查网络或代理设置后重试。")
+        : error.localizedDescription
+      setMicrosoftBanner(message, tone: .error, action: .retryOnly)
     }
   }
 

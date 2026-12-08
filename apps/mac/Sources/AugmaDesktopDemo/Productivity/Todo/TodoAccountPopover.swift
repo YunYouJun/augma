@@ -81,6 +81,20 @@ struct TodoAccountPopover: View {
       if store.microsoftStatus?.enabled != false {
         Divider()
         VStack(alignment: .leading, spacing: 2) {
+          HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text("微软 To Do")
+              .font(.caption.weight(.medium))
+              .foregroundStyle(.secondary)
+            Spacer(minLength: 6)
+            Text(microsoftStatusSubtitle)
+              .font(.caption2)
+              .foregroundStyle(.tertiary)
+              .lineLimit(1)
+          }
+          .padding(.horizontal, 8)
+          .padding(.top, 2)
+          .padding(.bottom, 4)
+
           if store.microsoftStatus?.connected == true {
             PopoverMenuRow(
               title: String(appLocalized: "同步微软 To Do 新增待办"),
@@ -172,6 +186,9 @@ struct TodoAccountPopover: View {
       if store.attachmentQuota == nil {
         await store.refreshAttachmentQuota()
       }
+      if store.microsoftStatus == nil {
+        await store.refreshMicrosoftStatus()
+      }
     }
   }
 
@@ -226,6 +243,35 @@ struct TodoAccountPopover: View {
     .padding(.horizontal, 12)
     .padding(.top, 12)
     .padding(.bottom, 10)
+  }
+
+  private var microsoftStatusSubtitle: String {
+    if store.syncingMicrosoft {
+      return String(appLocalized: "同步中…")
+    }
+    if store.microsoftStatus?.connected == true {
+      if let raw = store.microsoftStatus?.lastSyncedAt,
+         let date = Self.parseISO8601Date(raw) {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        formatter.locale = Locale(identifier: NativeLocalization.language)
+        let relative = formatter.localizedString(for: date, relativeTo: .now)
+        return String(format: String(appLocalized: "上次同步 %@"), relative)
+      }
+      return String(appLocalized: "已绑定")
+    }
+    return String(appLocalized: "未绑定")
+  }
+
+  private static func parseISO8601Date(_ raw: String) -> Date? {
+    let fractional = ISO8601DateFormatter()
+    fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let date = fractional.date(from: raw) {
+      return date
+    }
+    let standard = ISO8601DateFormatter()
+    standard.formatOptions = [.withInternetDateTime]
+    return standard.date(from: raw)
   }
 
   private func quotaTextColor(for level: TodoAttachmentQuota.UsageLevel) -> Color {

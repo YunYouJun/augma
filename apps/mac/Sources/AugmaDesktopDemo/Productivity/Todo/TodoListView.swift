@@ -404,27 +404,61 @@ struct TodoListView: View {
     }
 
     if let msMessage = store.microsoftBannerMessage {
+      let tone = store.microsoftBannerTone
       HStack(spacing: 8) {
-        Image(systemName: store.microsoftBannerIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-          .foregroundStyle(store.microsoftBannerIsError ? Color.augmaCritical : Color.augmaAccent)
+        switch tone {
+        case .progress:
+          ProgressView()
+            .controlSize(.small)
+            .frame(width: 14, height: 14)
+        case .info:
+          Image(systemName: "info.circle.fill")
+            .foregroundStyle(Color.augmaAccent)
+        case .success:
+          Image(systemName: "checkmark.circle.fill")
+            .foregroundStyle(Color.augmaAccent)
+        case .error:
+          Image(systemName: "exclamationmark.triangle.fill")
+            .foregroundStyle(Color.augmaCritical)
+        }
         Text(msMessage)
           .font(.callout)
-          .foregroundStyle(store.microsoftBannerIsError ? Color.augmaCritical : .primary)
+          .foregroundStyle(tone == .error ? Color.augmaCritical : .primary)
           .textSelection(.enabled)
         Spacer()
-        if store.microsoftBannerIsError {
+        switch store.microsoftBannerAction {
+        case .none:
+          EmptyView()
+        case .cancelSync:
+          Button("取消") { store.cancelMicrosoftSync() }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        case .checkAuthorization:
+          Button("我已完成授权") { Task { await store.checkMicrosoftAuthorizationStatus() } }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        case .retryOnly:
+          Button("重试") { Task { await store.syncMicrosoftTodo() } }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        case .refreshAndRetry:
+          Button("刷新列表") { Task { await store.refreshAfterMicrosoftSync() } }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
           Button("重试") { Task { await store.syncMicrosoftTodo() } }
             .buttonStyle(.bordered)
             .controlSize(.small)
         }
-        Button("关闭", systemImage: "xmark") { store.dismissMicrosoftBanner() }
-          .labelStyle(.iconOnly)
-          .buttonStyle(.borderless)
-          .accessibilityLabel(String(appLocalized: "关闭提示"))
+        if tone != .progress {
+          Button("关闭", systemImage: "xmark") { store.dismissMicrosoftBanner() }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .accessibilityLabel(String(appLocalized: "关闭提示"))
+        }
       }
       .padding(.horizontal, 16)
       .padding(.vertical, 8)
-      .background((store.microsoftBannerIsError ? Color.augmaCritical : Color.augmaAccent).opacity(0.08))
+      .background((tone == .error ? Color.augmaCritical : Color.augmaAccent).opacity(0.08))
     }
 
     if let migrationMessage = store.migrationUploadBannerMessage {
