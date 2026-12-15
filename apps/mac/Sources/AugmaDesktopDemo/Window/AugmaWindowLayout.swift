@@ -43,7 +43,7 @@ struct AugmaWindowLayout<Content: View>: View {
         preferences: preferences,
         camera: appDelegate.camera,
         dock: appDelegate.dock,
-        todos: appDelegate.captures.todos,
+        todoBridge: appDelegate.captures.todoBridge,
         openStandaloneTodos: { appDelegate.captures.openDestination(.yunleTodo) },
         select: select
       )

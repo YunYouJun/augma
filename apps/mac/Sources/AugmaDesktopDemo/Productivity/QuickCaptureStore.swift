@@ -6,18 +6,18 @@ final class QuickCaptureStore: ObservableObject {
   @Published private(set) var active: Set<UUID> = []
   @Published private(set) var receipt: CaptureReceipt?
   @Published private(set) var message: String?
-  let todos: YunleTodoStore
+  let todoBridge: YunleTodoBridge
   private let workspace: WorkspaceStore
   private let sender: any CaptureSending
   private let destinationOpener: CaptureDestinationOpener
   var showTodos: (() -> Void)?
   private var tasks: [UUID: Task<Void, Never>] = [:]
 
-  init(workspace: WorkspaceStore, todos: YunleTodoStore = YunleTodoStore(), sender: (any CaptureSending)? = nil,
+  init(workspace: WorkspaceStore, todoBridge: YunleTodoBridge = YunleTodoBridge(), sender: (any CaptureSending)? = nil,
        destinationOpener: CaptureDestinationOpener = CaptureDestinationOpener()) {
     self.workspace = workspace
-    self.todos = todos
-    self.sender = sender ?? NativeCaptureSender(todos: todos)
+    self.todoBridge = todoBridge
+    self.sender = sender ?? NativeCaptureSender(todoBridge: todoBridge)
     self.destinationOpener = destinationOpener
     // A previous process may have exited after the server accepted a write.
     for note in workspace.data.notes where note.delivery?.status == .sending {
@@ -63,7 +63,7 @@ final class QuickCaptureStore: ObservableObject {
   }
 
   private func initialDelivery(_ destination: CaptureDestination) -> CaptureDelivery {
-    destination == .yunleTodo ? todos.deliveryTarget() : CaptureDelivery(destination: destination)
+    CaptureDelivery(destination: destination)
   }
 
   private func deliver(_ id: UUID) async {
@@ -112,19 +112,26 @@ final class QuickCaptureStore: ObservableObject {
 
 @MainActor
 private final class NativeCaptureSender: CaptureSending {
-  let todos: YunleTodoStore
-  init(todos: YunleTodoStore) { self.todos = todos }
+  let todoBridge: YunleTodoBridge
+  init(todoBridge: YunleTodoBridge) { self.todoBridge = todoBridge }
 
   func prepare(_ delivery: CaptureDelivery) async throws -> CaptureDelivery {
     switch delivery.destination {
-    case .yunleTodo: return try todos.prepare(delivery)
+    case .yunleTodo:
+      todoBridge.refreshStatus()
+      guard todoBridge.isAppInstalled else {
+        throw CaptureError.message(
+          String(appLocalized: "未检测到独立的「云待办（YunTodo）」桌面应用，请先安装或使用网页版（todo.yunle.fun）。")
+        )
+      }
+      return delivery
     case .appleNotes: try await AppleNotesClient().prepare(); return delivery
     case .microsoftToDo: throw CaptureError.message(String(appLocalized: "请检查旧记录后选择新的发送目标。"))
     }
   }
 
   func send(_ note: QuickNote) async throws -> CaptureReceipt {
-    if note.delivery?.destination == .yunleTodo { return try await todos.deliver(note) }
+    if note.delivery?.destination == .yunleTodo { return try await todoBridge.deliverCapture(note) }
     guard note.delivery?.destination == .appleNotes else {
       throw CaptureError.message(String(appLocalized: "请检查旧记录后选择新的发送目标。"))
     }

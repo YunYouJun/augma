@@ -182,7 +182,7 @@ final class NativeSessionTests: XCTestCase {
 
     let workspace = WorkspaceStore(url: fixture.root.appending(path: "workspace.json"), observeLifecycle: false)
     let commands = WorkspaceCommands(store: workspace)
-    let todos = YunleTodoStore(defaults: defaults, reminders: TodoReminderScheduler(enabled: false))
+    let todoBridge = YunleTodoBridge(observeLifecycle: false)
     let monitor = SystemMonitorStore(defaults: defaults, observeLifecycle: false)
     let weather = WeatherStore(defaults: defaults)
     let audio = NativeAudioStore(observeLifecycle: false)
@@ -191,7 +191,7 @@ final class NativeSessionTests: XCTestCase {
     defer { camera.shutdown() }
 
     let detail = WorkspaceDetailView(
-      model: model, store: workspace, todos: todos, commands: commands, monitor: monitor,
+      model: model, store: workspace, todoBridge: todoBridge, commands: commands, monitor: monitor,
       weather: weather, preferences: preferences, audio: audio, maps: maps, camera: camera
     )
     let host = NSHostingView(rootView: detail.frame(width: 720, height: 520))
@@ -238,11 +238,11 @@ final class NativeSessionTests: XCTestCase {
     defer { model.closeScene() }
     let camera = NativeCameraStore(observeLifecycle: false)
     defer { camera.shutdown() }
-    let todos = YunleTodoStore(defaults: defaults, reminders: TodoReminderScheduler(enabled: false))
+    let todoBridge = YunleTodoBridge(observeLifecycle: false)
 
     model.selection = nil
     let dockView = ImmersiveDockView(
-      session: model, preferences: preferences, camera: camera, dock: dock, todos: todos, select: { model.selection = $0 }
+      session: model, preferences: preferences, camera: camera, dock: dock, todoBridge: todoBridge, select: { model.selection = $0 }
     )
     let host = NSHostingView(rootView: dockView.frame(width: 360, height: 88))
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 88),

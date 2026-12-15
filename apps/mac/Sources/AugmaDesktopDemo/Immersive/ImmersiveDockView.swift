@@ -6,7 +6,7 @@ struct ImmersiveDockView: View {
   @ObservedObject var preferences: NativePreferencesStore
   @ObservedObject var camera: NativeCameraStore
   @ObservedObject var dock: NativeDockStore
-  @ObservedObject var todos: YunleTodoStore
+  @ObservedObject var todoBridge: YunleTodoBridge
   var openStandaloneTodos: () -> Void = {}
   let select: (DemoModule) -> Void
   @State private var dockViewport = CGRect.zero
@@ -40,40 +40,17 @@ struct ImmersiveDockView: View {
       dockButton(item, size: iconSize)
         .contextMenu {
           if item == .todo {
-            if todos.connected {
-              let quickTasks = todos.dockQuickTasks(limit: 5)
-              if !quickTasks.isEmpty {
-                Section("重点待办") {
-                  ForEach(quickTasks) { task in
-                    Button {
-                      todos.toggleCompletion(task.id)
-                    } label: {
-                      Label(task.title, systemImage: task.isOverdue() ? "exclamationmark.circle" : "circle")
-                    }
-                  }
-                }
-              }
-              Button("同步待办", systemImage: "arrow.clockwise") {
-                Task { await todos.sync() }
-              }
-              .disabled(todos.syncing)
-            } else {
-              Button("加载已保存账号并同步", systemImage: "arrow.clockwise") {
-                todos.restore()
-                if todos.connected {
-                  Task { await todos.sync() }
-                }
-              }
-            }
-            Button("在独立窗口打开", systemImage: "macwindow") {
+            Button(todoBridge.isAppInstalled ? "打开云乐坊待办" : "打开网页版（todo.yunle.fun）",
+                   systemImage: todoBridge.isAppInstalled ? "macwindow" : "globe") {
               openStandaloneTodos()
             }
-            Button("打开网页版（todo.yunle.fun）", systemImage: "globe") {
-              NSWorkspace.shared.open(YunleTodoClient.web)
+            if todoBridge.isAppInstalled {
+              Button("打开网页版（todo.yunle.fun）", systemImage: "globe") {
+                todoBridge.openWeb()
+              }
             }
-            Button("关于云乐坊待办…", systemImage: "info.circle") {
-              todos.pendingShowAbout = true
-              openStandaloneTodos()
+            Button("刷新待办角标", systemImage: "arrow.clockwise") {
+              todoBridge.refreshStatus()
             }
             Divider()
           }
@@ -124,7 +101,7 @@ struct ImmersiveDockView: View {
   private var mirrored: Bool { session.selection == .camera ? camera.mirrored : preferences.value.mirror }
 
   private func dockButton(_ item: NativeDockItem, size: CGFloat) -> some View {
-    let todoBadge = item == .todo ? todos.dockBadgeCount() : 0
+    let todoBadge = item == .todo ? todoBridge.badgeCount : 0
     return NativeOrbButton(
       title: title(for: item),
       symbol: symbol(for: item),

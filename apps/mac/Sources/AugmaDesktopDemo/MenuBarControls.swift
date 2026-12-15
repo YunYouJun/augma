@@ -53,13 +53,8 @@ struct MenuBarControls: View {
               Button(module.title, systemImage: module.symbol) { appDelegate.openModule(module) }
             }
             Menu("云乐坊待办", systemImage: "checklist") {
-              Button("打开独立窗口", systemImage: "macwindow") { appDelegate.captures.openDestination(.yunleTodo) }
-              Button("打开网页版（todo.yunle.fun）", systemImage: "globe") { NSWorkspace.shared.open(YunleTodoClient.web) }
-              Divider()
-              Button("关于云乐坊待办…", systemImage: "info.circle") {
-                appDelegate.captures.todos.pendingShowAbout = true
-                appDelegate.captures.openDestination(.yunleTodo)
-              }
+              Button("打开云乐坊待办", systemImage: "macwindow") { appDelegate.captures.openDestination(.yunleTodo) }
+              Button("打开网页版（todo.yunle.fun）", systemImage: "globe") { appDelegate.captures.todoBridge.openWeb() }
             }
             Button("悬浮计时", systemImage: "pin") { openWindow(id: "focus-timer") }
             Menu("演示应用") {

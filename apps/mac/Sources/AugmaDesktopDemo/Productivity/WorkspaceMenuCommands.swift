@@ -11,17 +11,8 @@ struct WorkspaceMenuCommands: Commands {
       Menu(String(appLocalized: "云乐坊待办")) {
         Button(String(appLocalized: "打开云乐坊待办")) { appDelegate.captures.openDestination(.yunleTodo) }
           .keyboardShortcut("t", modifiers: [.command, .option])
-        Button(String(appLocalized: "同步待办")) {
-          Task { await appDelegate.captures.todos.sync() }
-        }
-        .disabled(!appDelegate.captures.todos.connected || appDelegate.captures.todos.syncing)
         Button(String(appLocalized: "打开网页版（todo.yunle.fun）")) {
-          NSWorkspace.shared.open(YunleTodoClient.web)
-        }
-        Divider()
-        Button(String(appLocalized: "关于云乐坊待办…")) {
-          appDelegate.captures.todos.pendingShowAbout = true
-          appDelegate.captures.openDestination(.yunleTodo)
+          appDelegate.captures.todoBridge.openWeb()
         }
       }
       Button(String(appLocalized: "快捷指令")) { setup(); appDelegate.showCommands() }

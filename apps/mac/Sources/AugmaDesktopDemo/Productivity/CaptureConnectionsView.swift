@@ -11,7 +11,17 @@ struct CaptureConnectionsView: View {
         Button("打开备忘录") { captures.openDestination(.appleNotes) }
       }
       Section("云乐坊待办") {
-        YunleConnectionControls(store: captures.todos, sending: !captures.active.isEmpty)
+        Text(
+          captures.todoBridge.isAppInstalled
+            ? "已检测到独立的「云乐坊待办」桌面应用，快速记录将直接投递并同步。"
+            : "快速记录通过独立的「云乐坊待办」桌面应用写入与同步（暂未检测到桌面端，可直接打开网页版）。"
+        )
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        HStack(spacing: NativePageLayout.itemSpacing) {
+          Button("打开云乐坊待办") { captures.openDestination(.yunleTodo) }
+          Button("打开网页版（todo.yunle.fun）") { captures.todoBridge.openWeb() }
+        }
       }
     }
     .formStyle(.grouped)

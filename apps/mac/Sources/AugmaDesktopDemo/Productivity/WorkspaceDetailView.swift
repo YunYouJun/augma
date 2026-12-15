@@ -3,7 +3,7 @@ import SwiftUI
 struct WorkspaceDetailView: View {
   @ObservedObject var model: NativeDemoModel
   let store: WorkspaceStore
-  let todos: YunleTodoStore
+  let todoBridge: YunleTodoBridge
   let commands: WorkspaceCommands
   let monitor: SystemMonitorStore
   let weather: WeatherStore
@@ -12,6 +12,7 @@ struct WorkspaceDetailView: View {
   let maps: NativeMapStore
   let camera: NativeCameraStore
   var openStandaloneTodos: () -> Void = {}
+  var quickAddTodo: (String) -> Bool = { _ in false }
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
@@ -39,7 +40,7 @@ struct WorkspaceDetailView: View {
   private var pageContent: some View {
     switch model.selection {
     case .notes: QuickNotesView(store: store, commands: commands)
-    case .todo: YunleTodoView(store: todos, presentation: .embeddedMain, onOpenStandalone: openStandaloneTodos)
+    case .todo: YunleTodoLauncherView(bridge: todoBridge, onQuickAdd: quickAddTodo)
     case .focus: FocusTimerView(store: store, commands: commands)
     case .actions: WorkspaceCommandView(commands: commands, store: store)
     case .monitor: SystemMonitorView(store: monitor, craftHub: model.space.projects.craftHub)

@@ -106,7 +106,17 @@ struct NoteComposer: View {
         }
       }
       if store.data.captureDestination == .yunleTodo, let captures = commands.captures {
-        YunleCaptureControls(store: captures.todos) { captures.openDestination(.yunleTodo) }
+        HStack(spacing: NativePageLayout.itemSpacing) {
+          Text(captures.todoBridge.isAppInstalled ? "将直接添加到「云乐坊待办 · 我的一天」" : "需安装独立「云乐坊待办」应用")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          Button(captures.todoBridge.isAppInstalled ? String(appLocalized: "打开云乐坊待办") : String(appLocalized: "打开网页版"),
+                 systemImage: "checklist") {
+            captures.openDestination(.yunleTodo)
+          }
+          .controlSize(.small)
+          .accessibilityIdentifier("capture-open-todo")
+        }
       }
       TextField("记下想法、待办或一句话…", text: Binding(get: { store.data.noteDraft }, set: { store.updateDraft($0) }), axis: .vertical)
         .lineLimit(3...6).textFieldStyle(.roundedBorder)

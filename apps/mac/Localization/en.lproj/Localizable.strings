@@ -2162,3 +2162,12 @@
 "没有已读取的文件。" = "No readable files found.";
 "大文件排行" = "Largest Files";
 "清理与空间…" = "Cleanup & Space…";
+"未检测到独立的「云待办（YunTodo）」桌面应用，请先安装或使用网页版（todo.yunle.fun）。" = "YunTodo was not found. Install the desktop app or use the web version at todo.yunle.fun.";
+"刷新待办角标状态" = "Refresh task badge status";
+"快速添加到「我的一天」" = "Quick add to My Day";
+"输入一条新待办…" = "Enter a new task…";
+"检测到尚未安装独立「云待办（YunTodo）」桌面应用，可直接打开网页版使用。" = "The YunTodo desktop app is not installed. You can open the web version directly.";
+"通过独立客户端或网页版管理全部清单与同步" = "Manage all lists and sync settings in the desktop app or on the web";
+"当前共 %lld 条我的一天或逾期待办" = "Tasks in My Day or overdue: %lld";
+"已连接独立「云待办（YunTodo）」应用" = "Connected to the YunTodo desktop app";
+"刷新待办角标" = "Refresh task badge";

@@ -52,8 +52,9 @@ final class ImmersiveOverlayController: NSObject {
   private let maps: NativeMapStore
   private let camera: NativeCameraStore
   private let dock: NativeDockStore
-  private let todos: YunleTodoStore
+  private let todoBridge: YunleTodoBridge
   private let openStandaloneTodos: () -> Void
+  private let quickAddTodo: (String) -> Bool
   private let menuBarShelf: MenuBarShelfStore
   private let immersiveShortcut: ImmersiveShortcutStore
   private let panelLayouts: ImmersivePanelLayoutStore
@@ -68,15 +69,16 @@ final class ImmersiveOverlayController: NSObject {
   private var clockObservation: AnyCancellable?
   private var dockInsetObservation: AnyCancellable?
 
-  init(model: HudModel, workspace: WorkspaceStore, todos: YunleTodoStore, commands: WorkspaceCommands,
+  init(model: HudModel, workspace: WorkspaceStore, todoBridge: YunleTodoBridge, commands: WorkspaceCommands,
        monitor: SystemMonitorStore, weather: WeatherStore, preferences: NativePreferencesStore, audio: NativeAudioStore,
        maps: NativeMapStore, camera: NativeCameraStore, dock: NativeDockStore, menuBarShelf: MenuBarShelfStore,
        immersiveShortcut: ImmersiveShortcutStore,
        panelLayouts: ImmersivePanelLayoutStore = ImmersivePanelLayoutStore(),
-       openStandaloneTodos: @escaping () -> Void = {}) {
+       openStandaloneTodos: @escaping () -> Void = {},
+       quickAddTodo: @escaping (String) -> Bool = { _ in false }) {
     self.model = model
     self.workspace = workspace
-    self.todos = todos
+    self.todoBridge = todoBridge
     self.commands = commands
     self.monitor = monitor
     self.weather = weather
@@ -89,6 +91,7 @@ final class ImmersiveOverlayController: NSObject {
     self.immersiveShortcut = immersiveShortcut
     self.panelLayouts = panelLayouts
     self.openStandaloneTodos = openStandaloneTodos
+    self.quickAddTodo = quickAddTodo
     super.init()
     menuBarShelf.onExitImmersive = { [weak self] in self?.stop() }
     menuBarShelf.onNextImmersiveControl = { [weak self] in self?.focusNextControl() }
@@ -138,7 +141,7 @@ final class ImmersiveOverlayController: NSObject {
       hide: { [weak self] in self?.hide() }
     ))
     makeChrome(.dock, screen: screen, content: ImmersiveDockView(
-      session: session, preferences: preferences, camera: camera, dock: dock, todos: todos,
+      session: session, preferences: preferences, camera: camera, dock: dock, todoBridge: todoBridge,
       openStandaloneTodos: openStandaloneTodos, select: { [weak self] in self?.select($0) }
     ))
 
@@ -176,10 +179,11 @@ final class ImmersiveOverlayController: NSObject {
     presentation.show(windows: presentationWindows, reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) { playsLinkStart in
       canvas.contentView = NSHostingView(rootView: ImmersiveCanvasView(
         session: session, preferences: preferences, menuBarShelf: menuBarShelf, panelLayouts: panelLayouts,
-        workspace: workspace, todos: todos, commands: commands,
+        workspace: workspace, todoBridge: todoBridge, commands: commands,
         monitor: monitor, weather: weather, audio: audio, maps: maps, camera: camera,
         playsLinkStart: playsLinkStart,
         openStandaloneTodos: openStandaloneTodos,
+        quickAddTodo: quickAddTodo,
         onInteractiveRegionsChanged: { [weak self] regions in
           guard let self, self.interactiveRegions != regions else { return }
           self.interactiveRegions = regions

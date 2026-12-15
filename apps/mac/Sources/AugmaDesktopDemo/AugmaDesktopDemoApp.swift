@@ -41,14 +41,6 @@ struct AugmaDesktopDemoApp: App {
     .windowResizability(.contentSize)
     .defaultLaunchBehavior(.suppressed)
 
-    Window(String(appLocalized: "云乐坊待办"), id: "yunle-todos") {
-      YunleTodoView(store: appDelegate.captures.todos)
-        .modifier(NativeAccentTintModifier(preferences: appDelegate.preferences))
-        .appLocalized()
-    }
-    .defaultSize(width: 1020, height: 660)
-    .defaultLaunchBehavior(.suppressed)
-
     Settings {
       NativeAppSettingsView(monitor: appDelegate.monitor, preferences: appDelegate.preferences,
                             immersiveShortcut: appDelegate.immersiveShortcut, menuBarShelf: appDelegate.menuBarShelf,

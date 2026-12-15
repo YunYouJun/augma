@@ -59,13 +59,6 @@ SDK_FLAGS=(-Xswiftc -Xclang-linker -Xswiftc -isysroot -Xswiftc -Xclang-linker -X
 # Local builds default to arm64; distribution builds always use Release.
 if [[ "$MODE" == "--package" ]]; then BUILD_CONFIGURATION=release; fi
 BUILD_FLAGS=(--package-path "$PACKAGE_DIR" -c "$BUILD_CONFIGURATION" --arch "$BUILD_ARCH" "${SDK_FLAGS[@]}")
-if [[ "${AUGMA_TODO_DEVELOPMENT:-0}" == "1" ]]; then
-  if [[ "$MODE" != "--build" || "$BUILD_CONFIGURATION" != "debug" || "$BUNDLE_ID" == "cn.yunyoujun.augma.desktop-demo" || -z "${AUGMA_APP_BUNDLE:-}" ]]; then
-    echo "Development auth requires a separate debug --build bundle ID and output path" >&2
-    exit 2
-  fi
-  BUILD_FLAGS+=(-Xswiftc -DAUGMA_TODO_DEVELOPMENT)
-fi
 app_pids() {
   while read -r pid command; do
     if [[ "$command" == "$APP_BINARY" ]]; then printf '%s\n' "$pid"; fi
@@ -140,10 +133,6 @@ cat >"$APP_CONTENTS/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
   <key>CFBundleName</key><string>$DISPLAY_NAME</string>
   <key>CFBundleDisplayName</key><string>$DISPLAY_NAME</string>
-  <key>CFBundleURLTypes</key><array><dict>
-    <key>CFBundleURLName</key><string>Augma Todo OAuth</string>
-    <key>CFBundleURLSchemes</key><array><string>fun.yunle.augma.todo</string></array>
-  </dict></array>
   <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
   <key>CFBundleLocalizations</key><array><string>zh-Hans</string><string>en</string><string>ja</string></array>
   <key>CFBundlePackageType</key><string>APPL</string>

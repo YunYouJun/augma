@@ -119,11 +119,12 @@ struct DemoContentView: View {
   }
 
   private var detail: some View {
-    WorkspaceDetailView(model: model, store: appDelegate.workspace, todos: appDelegate.captures.todos, commands: appDelegate.commands,
+    WorkspaceDetailView(model: model, store: appDelegate.workspace, todoBridge: appDelegate.captures.todoBridge, commands: appDelegate.commands,
                         monitor: appDelegate.monitor, weather: appDelegate.weather,
                         preferences: preferences, audio: appDelegate.audio,
                         maps: appDelegate.maps, camera: appDelegate.camera,
-                        openStandaloneTodos: { appDelegate.captures.openDestination(.yunleTodo) })
+                        openStandaloneTodos: { appDelegate.captures.openDestination(.yunleTodo) },
+                        quickAddTodo: { text in appDelegate.captures.submit(text, destination: .yunleTodo) })
   }
 
   private var sidebarLayout: some View {

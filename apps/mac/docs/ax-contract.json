@@ -3012,23 +3012,6 @@
       "notes": "拉起外部浏览器应用，不纳入 v1 外部 MCP 写工具。"
     },
     {
-      "id": "yunle-todos-window",
-      "role": "group",
-      "label": null,
-      "scene": "panel:todo",
-      "actions": [
-        "readValue"
-      ],
-      "access": "read",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": true,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/YunleTodoView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
-    },
-    {
       "id": "capture-open-todo",
       "role": "button",
       "label": null,
@@ -3042,507 +3025,8 @@
       "idempotent": false,
       "reviewed": false,
       "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/YunleConnectionControls.swift",
+      "source": "AugmaDesktopDemo/Productivity/QuickNotesView.swift",
       "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
-    },
-    {
-      "id": "capture-refresh-todo",
-      "role": "button",
-      "label": null,
-      "scene": "panel:quick-capture",
-      "actions": [
-        "press"
-      ],
-      "access": "write",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": false,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/YunleConnectionControls.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
-    },
-    {
-      "id": "capture-todo-list",
-      "role": "popUpButton",
-      "label": null,
-      "scene": "panel:quick-capture",
-      "actions": [
-        "select",
-        "readValue"
-      ],
-      "access": "write",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": true,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/YunleConnectionControls.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
-    },
-    {
-      "id": "todo-account-menu",
-      "role": "menuButton",
-      "label": null,
-      "scene": "panel:todo",
-      "actions": [
-        "press"
-      ],
-      "access": "write",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": false,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/YunleTodoView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
-    },
-    {
-      "id": "todo-inspector",
-      "role": "group",
-      "label": null,
-      "scene": "panel:todo",
-      "actions": [
-        "readValue"
-      ],
-      "access": "read",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": true,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/Todo/TodoInspectorView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
-    },
-    {
-      "id": "todo-inspector-notes",
-      "role": "textField",
-      "label": null,
-      "scene": "panel:todo",
-      "actions": [
-        "setValue",
-        "readValue"
-      ],
-      "access": "write",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": false,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/Todo/TodoInspectorView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
-    },
-    {
-      "id": "todo-inspector-title",
-      "role": "textField",
-      "label": null,
-      "scene": "panel:todo",
-      "actions": [
-        "setValue",
-        "readValue"
-      ],
-      "access": "write",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": false,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/Todo/TodoInspectorView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
-    },
-    {
-      "id": "todo-new-group",
-      "role": "button",
-      "label": "新建分组",
-      "scene": "panel:todo",
-      "actions": [
-        "press"
-      ],
-      "access": "write",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": false,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/Todo/TodoSidebarView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
-    },
-    {
-      "id": "todo-new-list",
-      "role": "button",
-      "label": null,
-      "scene": "panel:todo",
-      "actions": [
-        "press"
-      ],
-      "access": "write",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": false,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/Todo/TodoSidebarView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
-    },
-    {
-      "id": "todo-quick-add-input",
-      "role": "textField",
-      "label": null,
-      "scene": "panel:todo",
-      "actions": [
-        "setValue",
-        "readValue"
-      ],
-      "access": "write",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": false,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/Todo/TodoQuickAddBar.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
-    },
-    {
-      "id": "todo-sync-button",
-      "role": "button",
-      "label": null,
-      "scene": "panel:todo",
-      "actions": [
-        "press"
-      ],
-      "access": "write",
-      "preconditions": [
-        "control is enabled"
-      ],
-      "disabledWhen": "store.syncing",
-      "idempotent": false,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/YunleTodoView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
-    },
-    {
-      "id": "todo-task-list",
-      "role": "list",
-      "label": null,
-      "scene": "panel:todo",
-      "actions": [
-        "readValue"
-      ],
-      "access": "read",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": true,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/Todo/TodoListView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
-    },
-    {
-      "id": "todo-toggle-inspector",
-      "role": "button",
-      "label": null,
-      "scene": "panel:todo",
-      "actions": [
-        "press"
-      ],
-      "access": "write",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": false,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/YunleTodoView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
-    },
-    {
-      "id": "todo-view-options",
-      "role": "menuButton",
-      "label": null,
-      "scene": "panel:todo",
-      "actions": [
-        "press"
-      ],
-      "access": "write",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": false,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/YunleTodoView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
-    },
-    {
-      "id": "todo-scope-all",
-      "role": "unknown",
-      "label": null,
-      "scene": "panel:todo",
-      "actions": [
-        "readValue"
-      ],
-      "access": "read",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": true,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/Todo/TodoSidebarView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
-    },
-    {
-      "id": "todo-scope-important",
-      "role": "list",
-      "label": null,
-      "scene": "panel:todo",
-      "actions": [
-        "readValue"
-      ],
-      "access": "read",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": true,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/Todo/TodoSidebarView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
-    },
-    {
-      "id": "todo-scope-inbox",
-      "role": "unknown",
-      "label": null,
-      "scene": "panel:todo",
-      "actions": [
-        "readValue"
-      ],
-      "access": "read",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": true,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/Todo/TodoSidebarView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
-    },
-    {
-      "id": "todo-scope-my-day",
-      "role": "list",
-      "label": null,
-      "scene": "panel:todo",
-      "actions": [
-        "readValue"
-      ],
-      "access": "read",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": true,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/Todo/TodoSidebarView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
-    },
-    {
-      "id": "todo-scope-planned",
-      "role": "unknown",
-      "label": null,
-      "scene": "panel:todo",
-      "actions": [
-        "readValue"
-      ],
-      "access": "read",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": true,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/Todo/TodoSidebarView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
-    },
-    {
-      "pattern": "todo-star-{id}",
-      "role": "button",
-      "label": "标记为重要",
-      "scene": "panel:todo",
-      "actions": [
-        "press"
-      ],
-      "access": "write",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": false,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/Todo/TodoRowView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
-    },
-    {
-      "pattern": "todo-toggle-{id}",
-      "role": "button",
-      "label": "完成待办",
-      "scene": "panel:todo",
-      "actions": [
-        "press"
-      ],
-      "access": "write",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": false,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/Todo/TodoRowView.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
-    },
-    {
-      "id": "yunle-todos-embedded",
-      "role": "group",
-      "label": null,
-      "scene": "panel:todo",
-      "actions": [
-        "readValue"
-      ],
-      "access": "read",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": true,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/YunleTodoView.swift",
-      "notes": "Embedded main-window YunLeFun Todo container."
-    },
-    {
-      "id": "todo-embedded-sidebar-toggle",
-      "role": "button",
-      "label": "清单栏",
-      "scene": "panel:todo",
-      "actions": [
-        "press"
-      ],
-      "access": "write",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": false,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/YunleTodoView.swift",
-      "notes": "Toggle embedded Todo lists sidebar."
-    },
-    {
-      "id": "todo-embedded-search",
-      "role": "textField",
-      "label": null,
-      "scene": "panel:todo",
-      "actions": [
-        "setValue"
-      ],
-      "access": "write",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": true,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/YunleTodoView.swift",
-      "notes": "Inline search field in embedded main-window Todo."
-    },
-    {
-      "id": "todo-open-standalone",
-      "role": "button",
-      "label": "在独立窗口打开",
-      "scene": "panel:todo",
-      "actions": [
-        "press"
-      ],
-      "access": "write",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": false,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/YunleTodoView.swift",
-      "notes": "Open standalone YunLeFun Todo window."
-    },
-    {
-      "id": "todo-compact-panel",
-      "role": "group",
-      "label": null,
-      "scene": "panel:todo",
-      "actions": [
-        "readValue"
-      ],
-      "access": "read",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": true,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/Todo/TodoCompactPanelView.swift",
-      "notes": "Immersive Mode compact Todo panel."
-    },
-    {
-      "id": "todo-compact-search",
-      "role": "textField",
-      "label": null,
-      "scene": "panel:todo",
-      "actions": [
-        "setValue"
-      ],
-      "access": "write",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": true,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/Todo/TodoCompactPanelView.swift",
-      "notes": "Search field in Immersive compact Todo panel."
-    },
-    {
-      "id": "todo-compact-open-standalone",
-      "role": "button",
-      "label": "在独立窗口打开",
-      "scene": "panel:todo",
-      "actions": [
-        "press"
-      ],
-      "access": "write",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": false,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/Todo/TodoCompactPanelView.swift",
-      "notes": "Open standalone YunLeFun Todo window from Immersive compact panel."
-    },
-    {
-      "id": "todo-compact-list-picker",
-      "role": "menuButton",
-      "label": "清单",
-      "scene": "panel:todo",
-      "actions": [
-        "press"
-      ],
-      "access": "write",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": true,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/Todo/TodoCompactPanelView.swift",
-      "notes": "Custom list/group switcher menu in Immersive compact Todo panel."
-    },
-    {
-      "id": "todo-compact-more-menu",
-      "role": "menuButton",
-      "label": "更多待办操作",
-      "scene": "panel:todo",
-      "actions": [
-        "press"
-      ],
-      "access": "write",
-      "preconditions": [],
-      "disabledWhen": null,
-      "idempotent": false,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/Todo/TodoCompactPanelView.swift",
-      "notes": "More actions menu (Web App link and About YunLeFun Todo) in Immersive compact Todo panel."
     },
     {
       "id": "immersive-hide",
@@ -3578,65 +3062,6 @@
       "reviewed": false,
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Immersive/ImmersivePanelSnapOverlay.swift",
-      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
-    },
-    {
-      "id": "todo-inspector-add-image",
-      "role": "button",
-      "label": "添加图片",
-      "scene": "panel:todo",
-      "actions": [
-        "press"
-      ],
-      "access": "write",
-      "preconditions": [
-        "YunLeFun Todo account connected",
-        "Task selected in Todo inspector"
-      ],
-      "disabledWhen": null,
-      "idempotent": false,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/Todo/TodoInspectorView.swift",
-      "notes": "Opens file importer to upload one or more local images to the selected task via COS presigned PUT. Verify in running App before marking reviewed."
-    },
-    {
-      "id": "todo-inspector-paste-image",
-      "role": "button",
-      "label": "粘贴图片",
-      "scene": "panel:todo",
-      "actions": [
-        "press"
-      ],
-      "access": "write",
-      "preconditions": [
-        "YunLeFun Todo account connected",
-        "Task selected in Todo inspector"
-      ],
-      "disabledWhen": null,
-      "idempotent": false,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/Todo/TodoInspectorView.swift",
-      "notes": "Extracts image(s) from NSPasteboard.general and uploads them to the selected task via COS presigned PUT. Verify in running App before marking reviewed."
-    },
-    {
-      "id": "todo-microsoft-sync-button",
-      "role": "button",
-      "label": null,
-      "scene": "panel:todo",
-      "actions": [
-        "press"
-      ],
-      "access": "write",
-      "preconditions": [
-        "control is enabled"
-      ],
-      "disabledWhen": "store.syncingMicrosoft || store.working",
-      "idempotent": false,
-      "reviewed": false,
-      "declaredVia": "accessibilityIdentifier",
-      "source": "AugmaDesktopDemo/Productivity/YunleTodoView.swift",
       "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
     },
     {
@@ -3829,6 +3254,75 @@
       "declaredVia": "accessibilityIdentifier",
       "source": "AugmaDesktopDemo/Market/ApplicationToolsView.swift",
       "notes": "拉起独立 MIT GUI 应用 Purge，不纳入 v1 外部 MCP 写工具。"
+    },
+    {
+      "id": "todo-launcher-open",
+      "role": "button",
+      "label": null,
+      "scene": "panel:todo",
+      "actions": [
+        "press"
+      ],
+      "access": "write",
+      "preconditions": [],
+      "disabledWhen": null,
+      "idempotent": false,
+      "reviewed": false,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/Productivity/YunleTodoLauncherView.swift",
+      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+    },
+    {
+      "id": "todo-launcher-open-web",
+      "role": "button",
+      "label": null,
+      "scene": "panel:todo",
+      "actions": [
+        "press"
+      ],
+      "access": "write",
+      "preconditions": [],
+      "disabledWhen": null,
+      "idempotent": false,
+      "reviewed": false,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/Productivity/YunleTodoLauncherView.swift",
+      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+    },
+    {
+      "id": "todo-launcher-quick-add",
+      "role": "textField",
+      "label": null,
+      "scene": "panel:todo",
+      "actions": [
+        "setValue",
+        "readValue"
+      ],
+      "access": "write",
+      "preconditions": [],
+      "disabledWhen": null,
+      "idempotent": false,
+      "reviewed": false,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/Productivity/YunleTodoLauncherView.swift",
+      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
+    },
+    {
+      "id": "todo-launcher-refresh",
+      "role": "staticText",
+      "label": null,
+      "scene": "panel:todo",
+      "actions": [
+        "readValue"
+      ],
+      "access": "read",
+      "preconditions": [],
+      "disabledWhen": null,
+      "idempotent": true,
+      "reviewed": false,
+      "declaredVia": "accessibilityIdentifier",
+      "source": "AugmaDesktopDemo/Productivity/YunleTodoLauncherView.swift",
+      "notes": "Derived from source. Verify role, state and side effects in a running App before exposing as an agent action."
     }
   ]
 }

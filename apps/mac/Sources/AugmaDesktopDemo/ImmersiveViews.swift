@@ -25,7 +25,7 @@ struct ImmersiveCanvasView: View {
   @ObservedObject var menuBarShelf: MenuBarShelfStore
   @ObservedObject var panelLayouts: ImmersivePanelLayoutStore
   let workspace: WorkspaceStore
-  let todos: YunleTodoStore
+  let todoBridge: YunleTodoBridge
   let commands: WorkspaceCommands
   let monitor: SystemMonitorStore
   let weather: WeatherStore
@@ -34,6 +34,7 @@ struct ImmersiveCanvasView: View {
   let camera: NativeCameraStore
   let playsLinkStart: Bool
   let openStandaloneTodos: () -> Void
+  let quickAddTodo: (String) -> Bool
   let onInteractiveRegionsChanged: ([CGRect]) -> Void
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var dragState: PanelDragState?
@@ -152,9 +153,9 @@ struct ImmersiveCanvasView: View {
 
               Divider()
 
-              ImmersiveNativePanel(session: session, preferences: preferences, workspace: workspace, todos: todos, commands: commands,
+              ImmersiveNativePanel(session: session, preferences: preferences, workspace: workspace, todoBridge: todoBridge, commands: commands,
                                    monitor: monitor, weather: weather, audio: audio, maps: maps, camera: camera,
-                                   openStandaloneTodos: openStandaloneTodos)
+                                   openStandaloneTodos: openStandaloneTodos, quickAddTodo: quickAddTodo)
                 .scrollContentBackground(.hidden)
             }
             .background { ActiveBackdropView().opacity(preferences.value.opacity / 100) }
@@ -344,7 +345,7 @@ private struct ImmersiveNativePanel: View {
   @ObservedObject var session: NativeDemoModel
   let preferences: NativePreferencesStore
   let workspace: WorkspaceStore
-  let todos: YunleTodoStore
+  let todoBridge: YunleTodoBridge
   let commands: WorkspaceCommands
   let monitor: SystemMonitorStore
   let weather: WeatherStore
@@ -352,6 +353,7 @@ private struct ImmersiveNativePanel: View {
   let maps: NativeMapStore
   let camera: NativeCameraStore
   let openStandaloneTodos: () -> Void
+  let quickAddTodo: (String) -> Bool
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
@@ -377,7 +379,7 @@ private struct ImmersiveNativePanel: View {
   private var panelContent: some View {
     switch session.selection {
     case .notes: QuickNotesView(store: workspace, commands: commands)
-    case .todo: TodoCompactPanelView(store: todos, onOpenStandalone: openStandaloneTodos)
+    case .todo: YunleTodoLauncherView(bridge: todoBridge, onQuickAdd: quickAddTodo)
     case .focus: FocusTimerView(store: workspace, commands: commands)
     case .actions: WorkspaceCommandView(commands: commands, store: workspace, compact: true)
     case .monitor: SystemMonitorView(store: monitor, craftHub: session.space.projects.craftHub)

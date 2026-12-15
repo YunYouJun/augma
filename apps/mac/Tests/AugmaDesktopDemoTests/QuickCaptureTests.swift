@@ -34,15 +34,6 @@ private final class CaptureSenderStub: CaptureSending {
   func finish() { finishWaiter?.resume(); finishWaiter = nil }
 }
 
-@MainActor
-final class MemoryYunleAccount: YunleAccountStorage {
-  var value: YunleAccount?
-  init(_ value: YunleAccount? = nil) { self.value = value }
-  func load() throws -> YunleAccount? { value }
-  func save(_ value: YunleAccount) throws { self.value = value }
-  func remove() throws { value = nil }
-}
-
 final class QuickCaptureTests: XCTestCase {
   @MainActor func testLegacyMicrosoftCapturesStayLocalUntilExplicitlyRetargeted() async throws {
     try await withFixture { workspace, _, sender, directory in
@@ -52,7 +43,7 @@ final class QuickCaptureTests: XCTestCase {
       let url = directory.appending(path: "legacy.json")
       try JSONEncoder().encode(original).write(to: url)
       let restored = WorkspaceStore(url: url, notifications: FocusNotifications(enabled: false), observeLifecycle: false)
-      let captures = QuickCaptureStore(workspace: restored, todos: YunleTodoStore(vault: MemoryYunleAccount()), sender: sender)
+      let captures = QuickCaptureStore(workspace: restored, todoBridge: YunleTodoBridge(observeLifecycle: false), sender: sender)
       XCTAssertEqual(restored.data.captureDestination, .yunleTodo)
       XCTAssertEqual(restored.data.notes.first?.delivery?.destination, .microsoftToDo)
       XCTAssertEqual(restored.data.notes.first?.delivery?.status, .uncertain)
@@ -76,8 +67,8 @@ final class QuickCaptureTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: directory); defaults.removePersistentDomain(forName: suite) }
     let workspace = WorkspaceStore(url: directory.appending(path: "workspace.json"), notifications: FocusNotifications(enabled: false), observeLifecycle: false)
     let sender = CaptureSenderStub()
-    let todos = YunleTodoStore(defaults: defaults, vault: MemoryYunleAccount())
-    let captures = QuickCaptureStore(workspace: workspace, todos: todos, sender: sender)
+    let todoBridge = YunleTodoBridge(observeLifecycle: false)
+    let captures = QuickCaptureStore(workspace: workspace, todoBridge: todoBridge, sender: sender)
     try await body(workspace, captures, sender, directory)
     _ = await workspace.flush()
   }
