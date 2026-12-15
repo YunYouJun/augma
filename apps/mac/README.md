@@ -37,7 +37,9 @@ Augma 运行时，默认全局快捷键 `⌃⌥A` 可从任何应用唤起／隐
 
 从旧的 ad-hoc 构建首次切换到证书签名时，首次主动使用 To Do 可能仍需授权一次；选择「始终允许」后，相同证书与应用标识的后续开发构建可沿用该授权。发布包仍使用原来的打包流程，不复用本机开发签名。
 
-App 图标是深蓝底板上的白色字母 A，外围是与原生 `AugmaRing` 同款的环形 HUD：青色细环和两段相对的圆头橙色弧。原稿归档在 [YunLeFun/icons](https://github.com/YunLeFun/icons/tree/main/assets/apps/augma/v1)（`ylf:augma-app-icon` / `ylf:augma-mark`），`assets/brand` 保存固定版本的副本与同一份 SHA-256 清单：`pnpm icons:check` 校验本地副本，`pnpm icons:sync --source /path/to/YunLeFun/icons` 从中心原稿更新。打包脚本先校验清单，再用 Xcode 26 及以上的 `actool` 把分层的 `Augma.icon` 编译为 `Assets.car`，供 macOS 26 的默认、深色、Clear 与着色外观使用；`AppIcon.icns` 由 `augma-app-icon.svg` 按 Apple 1024 px 模板渲染，作为常规图标资源的兜底。
+App 图标沿用 `AugmaRing` 的青色光环和两段橙色弧。用 Icon Composer 打开 [Augma.icon](../../assets/brand/Augma.icon) 可分别编辑仅保留底部短横的冰白色线条 A 和由两段青弧和两段橙弧组成的 HUD 断环。iOS 和 macOS 共用这两组图层，支持默认、深色、透明和着色外观。
+
+[`assets/brand`](../../assets/brand) 固定使用 v2 原稿。运行 `pnpm icons:check` 校验本地 SHA-256 清单。同步时，`pnpm icons:sync --source /path/to/YunLeFun/icons` 读取中心仓库的 `assets/apps/augma/v2` 目录。打包只使用本地文件，先校验清单，再用 Xcode 26 及以上的 `actool` 将分层图标编译为 `Assets.car`。脚本还会用 `augma-app-icon.svg` 按 Apple 1024 px 模板渲染备用的 `AppIcon.icns`。
 
 菜单栏右侧的 Augma 图标使用原生 `MenuBarExtra` 下拉面板，可直接输入并保存记录、查看倒计时、暂停 / 继续 / 延长 / 结束计时，以及打开快捷指令和语音输入。图标保持静态，秒级更新只发生在计时读数中，避免状态栏图标反复栅格化。菜单中的「更多」保留演示应用、播放控制、窗口置顶、设置、辅助 HUD 和鼠标穿透入口。操作优先定位最近使用的主窗口并恢复最小化窗口；主窗口关闭后会重新打开到所选面板。HUD 浮窗在 macOS 26 上使用 Liquid Glass，RealityKit 场景只在用户主动进入演示空间时创建。
 

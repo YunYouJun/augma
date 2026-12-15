@@ -102,7 +102,7 @@ xcrun clang -dynamiclib -fobjc-arc -fblocks -framework Foundation \
   "$PACKAGE_DIR/Support/NowPlaying/ReadNowPlaying.m" -o "$NOW_PLAYING_DIR/ReadNowPlaying.dylib"
 cp "$PACKAGE_DIR/Support/NowPlaying/read-now-playing.pl" "$NOW_PLAYING_DIR/"
 codesign --force --sign - "$NOW_PLAYING_DIR/ReadNowPlaying.dylib"
-# assets/brand is a pinned copy of YunLeFun/icons assets/apps/augma/v1.
+# Validate the pinned artwork before building either icon format.
 node "$ROOT_DIR/scripts/sync-app-icon.mjs" --check
 ICONSET="$WORK_DIR/AppIcon.iconset"
 swift "$ROOT_DIR/script/create_app_icon.swift" "$ROOT_DIR/assets/brand/augma-app-icon.svg" "$ICONSET"

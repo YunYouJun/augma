@@ -2,23 +2,23 @@
   "schemaVersion": 1,
   "product": "augma",
   "displayName": "Augma",
-  "version": "v1",
+  "version": "v2",
   "canonical": {
     "repository": "YunLeFun/icons",
-    "path": "assets/apps/augma/v1"
+    "path": "assets/apps/augma/v2"
   },
   "provenance": {
     "kind": "vector-artwork",
     "originalRepository": "YunYouJun/augma",
     "originalPath": "assets/brand/augma-app-icon.svg",
-    "created": "2026-10-22"
+    "created": "2026-12-14"
   },
   "files": {
-    "augma-app-icon.svg": "eb5242392801fc08db61034d3a430e9c5772f53debaa750f41493a700c827445",
-    "augma-mark.svg": "83bddf9df798eac444bfbc79261a07a949e039d7eb653e240ca4c711456b4c2c",
-    "Augma.icon/icon.json": "3f2885b1a7c1350ed78e20c0f1760d973e4f50ea89f04da7f339986f3cf6bf33",
-    "Augma.icon/Assets/arcs.svg": "96e5647cb7b0537bd9f862671402545cd9b420e3fa107ae254a8a1ddff4e9154",
-    "Augma.icon/Assets/letter.svg": "87fcc87e5e91e7a0202c0e1092eeac928026222602136bb04c399e674ea4c4fe",
-    "Augma.icon/Assets/ring.svg": "e4de9160764f37e23884417291354502c8cba4b9472d57a6bdf8834f34f533e9"
+    "augma-app-icon.svg": "6bfaa6f5454db29b6db31819406f50004aaa5abb4e06ef867eb19efb786e6f7e",
+    "augma-mark.svg": "deaaf547e161ffe3eb76e70f64576a68d1eb27fb6cc8c5a83ec12fa7c8fe0b43",
+    "Augma.icon/icon.json": "a882eaefc344237af241f9e891b4641dece0869e76abb8c4c5c4955b985e716b",
+    "Augma.icon/Assets/arcs.svg": "d61fed85e3dc46b6a4b6b3046f55713bba19a23918b80dcdb7146a27df421bf8",
+    "Augma.icon/Assets/letter.svg": "96e33746d02e046f7ba47389d8cb51bef685734a402b87f83de617d7a3d0ba42",
+    "Augma.icon/Assets/ring.svg": "1dbef28f1cdd3d11b92a6db75d04202498ec1d1093a0ae662546c09b3b093caf"
   }
 }

@@ -1,4 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64">
-  <!-- Outline the 3-unit strokes so Icon Composer can recolor the letter in Dark appearance. -->
-  <path fill="#ffffff" d="M16.293 44.065 30.693 18.465A1.5 1.5 0 0 1 33.307 18.465L47.707 44.065A1.5 1.5 0 0 1 45.093 45.535L32 22.26 18.907 45.535A1.5 1.5 0 0 1 16.293 44.065ZM24 33.7h16A1.5 1.5 0 0 1 40 36.7H24A1.5 1.5 0 0 1 24 33.7ZM27.2 43.3h9.6A1.5 1.5 0 0 1 36.8 46.3H27.2A1.5 1.5 0 0 1 27.2 43.3Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ice" x1=".24" y1="0" x2=".76" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.43" stop-color="#bde5f6"/>
+      <stop offset="0.76" stop-color="#edfeff"/>
+      <stop offset="1" stop-color="#a7e7f4"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#ice)" d="M284.41 651.12 485.41 266.12A30 30 0 0 1 538.59 266.12L739.59 651.12A30 30 0 0 1 686.41 678.88L520 360.15Q512 344.82 504 360.15L337.59 678.88A30 30 0 0 1 284.41 651.12ZM458 670H566A30 30 0 0 1 566 730H458A30 30 0 0 1 458 670Z"/>
 </svg>

@@ -1,3 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64">
-  <path fill="#f28c12" d="M44.02 9.4A25.6 25.6 0 0 1 57.04 26.68A1.6 1.6 0 0 1 53.91 27.34A22.4 22.4 0 0 0 42.52 12.22A1.6 1.6 0 0 1 44.02 9.4ZM19.98 54.6A25.6 25.6 0 0 1 6.96 37.32A1.6 1.6 0 0 1 10.09 36.66A22.4 22.4 0 0 0 21.48 51.78A1.6 1.6 0 0 1 19.98 54.6Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="amber" x1=".24" y1="0" x2=".76" y2="1">
+      <stop offset="0" stop-color="#ffad2c"/>
+      <stop offset="0.5" stop-color="#ff6900"/>
+      <stop offset="1" stop-color="#ff9d1b"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#amber)" d="M684.77 187.08A368 368 0 0 1 869.07 422.97A18 18 0 0 1 834.14 431.68A332 332 0 0 0 667.86 218.86A18 18 0 0 1 684.77 187.08ZM339.23 836.92A368 368 0 0 1 154.93 601.03A18 18 0 0 1 189.86 592.32A332 332 0 0 0 356.14 805.14A18 18 0 0 1 339.23 836.92Z"/>
 </svg>
