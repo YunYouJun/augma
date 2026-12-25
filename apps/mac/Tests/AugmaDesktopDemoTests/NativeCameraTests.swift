@@ -125,17 +125,26 @@ final class NativeCameraTests: XCTestCase {
   }
 
   func testDuplicateConsumerUnregisterDoesNotExtendVisibilityHandoffDelay() async throws {
-    let (store, engine, _, consumer) = fixture(visibilityDelay: .milliseconds(60))
+    let gate = CameraSleepGate()
+    let (store, engine, _, consumer) = fixture(visibilityDelay: .milliseconds(60), sleep: { try await gate.wait($0) })
     store.start()
     await settle()
     XCTAssertTrue(store.running)
 
     store.setConsumerVisible(consumer, false)
-    try await Task.sleep(for: .milliseconds(35))
-    // A second unregister for the already-removed consumer must be a no-op and not restart the 60 ms timer.
-    store.setConsumerVisible(consumer, false)
-    try await Task.sleep(for: .milliseconds(45))
+    await settle()
+    XCTAssertEqual(gate.sleepCalls, 1)
+    XCTAssertTrue(store.running)
 
+    // A second unregister for the already-removed consumer must be a no-op and not cancel or restart the timer.
+    store.setConsumerVisible(consumer, false)
+    await settle()
+    XCTAssertEqual(gate.sleepCalls, 1)
+    XCTAssertEqual(gate.cancelledCalls, 0)
+    XCTAssertTrue(store.running)
+
+    gate.resume()
+    await settle()
     XCTAssertFalse(store.running)
     XCTAssertEqual(engine.stops, 1)
     store.shutdown()
@@ -236,16 +245,55 @@ final class NativeCameraTests: XCTestCase {
   }
 
   private func fixture(_ authorization: NativeCameraAuthorization = .authorized,
-                       visibilityDelay: Duration = .milliseconds(350)) -> (NativeCameraStore, CameraTestEngine, CameraTestPermission, UUID) {
+                       visibilityDelay: Duration = .milliseconds(350),
+                       sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) -> (NativeCameraStore, CameraTestEngine, CameraTestPermission, UUID) {
     let engine = CameraTestEngine()
     let permission = CameraTestPermission(authorization)
-    let store = NativeCameraStore(engine: engine, permission: permission, observeLifecycle: false, visibilityDelay: visibilityDelay)
+    let store = NativeCameraStore(engine: engine, permission: permission, observeLifecycle: false, visibilityDelay: visibilityDelay, sleep: sleep)
     let consumer = UUID()
     store.setConsumerVisible(consumer, true)
     return (store, engine, permission, consumer)
   }
 
   private func settle() async { for _ in 0..<12 { await Task.yield() } }
+}
+
+@MainActor
+private final class CameraSleepGate {
+  private(set) var sleepCalls = 0
+  private(set) var cancelledCalls = 0
+  private var pending: CheckedContinuation<Void, any Error>?
+
+  func wait(_ duration: Duration) async throws {
+    sleepCalls += 1
+    try await withTaskCancellationHandler(operation: {
+      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+        if Task.isCancelled {
+          cancelledCalls += 1
+          continuation.resume(throwing: CancellationError())
+        } else {
+          pending = continuation
+        }
+      }
+    }, onCancel: {
+      Task { @MainActor [weak self] in
+        self?.cancelPending()
+      }
+    })
+  }
+
+  func resume() {
+    let continuation = pending
+    pending = nil
+    continuation?.resume()
+  }
+
+  private func cancelPending() {
+    guard let pending else { return }
+    self.pending = nil
+    cancelledCalls += 1
+    pending.resume(throwing: CancellationError())
+  }
 }
 
 @MainActor

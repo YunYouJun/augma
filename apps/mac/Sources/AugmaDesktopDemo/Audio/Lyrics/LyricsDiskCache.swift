@@ -7,7 +7,7 @@ struct LyricsDiskCache: Sendable {
   let maximumEntries: Int
 
   init(directory: URL? = nil, maximumEntries: Int = 256) {
-    self.directory = directory ?? URL.cachesDirectory.appending(path: "\(Bundle.main.bundleIdentifier ?? "cn.yunyoujun.augma.desktop-demo")/Lyrics/v1")
+    self.directory = directory ?? URL.cachesDirectory.appending(path: "\(Bundle.main.bundleIdentifier ?? AppBundleIdentity.official)/Lyrics/v1")
     self.maximumEntries = max(1, maximumEntries)
   }
 

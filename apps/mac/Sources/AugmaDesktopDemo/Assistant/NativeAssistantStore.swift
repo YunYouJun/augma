@@ -367,5 +367,5 @@ final class NativeAssistantStore: ObservableObject {
 }
 
 extension Notification.Name {
-  static let augmaCancelSpeech = Notification.Name("cn.yunyoujun.augma.cancel-speech")
+  static let augmaCancelSpeech = Notification.Name("fun.yunle.augma.cancel-speech")
 }

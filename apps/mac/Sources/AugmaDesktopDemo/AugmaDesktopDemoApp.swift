@@ -6,6 +6,10 @@ struct AugmaDesktopDemoApp: App {
   @NSApplicationDelegateAdaptor(HudAppDelegate.self) private var appDelegate
   @AppStorage(WeChatVoiceShortcut.storageKey) private var weChatVoiceShortcut = WeChatVoiceShortcut.defaultValue
 
+  init() {
+    LegacyBundleMigration.migrateStandardDefaultsIfNeeded()
+  }
+
   var body: some Scene {
     WindowGroup("Augma Demo", id: "demo") {
       DemoContentView(appDelegate: appDelegate)

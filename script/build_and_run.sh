@@ -32,7 +32,7 @@ if [[ -z "$EXECUTABLE_NAME" || "$EXECUTABLE_NAME" == "." || "$EXECUTABLE_NAME" =
   echo "Invalid executable name" >&2
   exit 2
 fi
-BUNDLE_ID="${AUGMA_BUNDLE_ID:-cn.yunyoujun.augma.desktop-demo}"
+BUNDLE_ID="${AUGMA_BUNDLE_ID:-fun.yunle.augma}"
 DISPLAY_NAME="${AUGMA_APP_DISPLAY_NAME:-Augma}"
 BUILD_CONFIGURATION="${AUGMA_BUILD_CONFIGURATION:-debug}"
 case "$BUILD_CONFIGURATION" in debug|release) ;; *) echo "Invalid build configuration" >&2; exit 2 ;; esac
@@ -151,8 +151,9 @@ cat >"$APP_CONTENTS/Info.plist" <<PLIST
   <key>NSMicrophoneUsageDescription</key><string>用于识别你主动说出的 Augma 语音指令。</string>
   <key>NSSpeechRecognitionUsageDescription</key><string>用于将你主动说出的指令转换为文字并操作演示界面。</string>
   <key>NSAppleEventsUsageDescription</key><string>用于将你主动发送的快速记录保存到 macOS 备忘录。</string>
-  <key>NSCalendarsFullAccessUsageDescription</key><string>用于在“我的一天”与“计划内”中展示你的 macOS 日历日程，并将你选择的待办添加到日历。</string>
-  <key>NSCalendarsWriteOnlyAccessUsageDescription</key><string>用于在你点击“添加到日历”时将待办保存为 macOS 日历日程。</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+  <key>ITSAppUsesNonExemptEncryption</key><false/>
+  <key>NSHumanReadableCopyright</key><string>Copyright © YunYouJun / YunLeFun. MIT License.</string>
 </dict>
 </plist>
 PLIST
@@ -184,10 +185,88 @@ case "$MODE" in
     echo "$APP_NAME launched: $APP_BUNDLE"
     ;;
   --package)
-    # Ad-hoc signature only: macOS asks for confirmation on first open until the
-    # app is signed with a Developer ID and notarized.
-    codesign --force --sign - "$APP_BUNDLE"
-    codesign --verify --deep --strict "$APP_BUNDLE"
+    RELEASE_SIGN_IDENTITY="${AUGMA_RELEASE_SIGN_IDENTITY:-}"
+    REQUIRE_RELEASE_SIGNING="${AUGMA_REQUIRE_RELEASE_SIGNING:-0}"
+    ENABLE_NOTARIZE="${AUGMA_NOTARIZE:-0}"
+    ENTITLEMENTS_FILE="${AUGMA_RELEASE_ENTITLEMENTS:-$PACKAGE_DIR/Support/Augma.entitlements}"
+    if [[ "$REQUIRE_RELEASE_SIGNING" == "1" && -z "$RELEASE_SIGN_IDENTITY" ]]; then
+      echo "AUGMA_REQUIRE_RELEASE_SIGNING=1 requires AUGMA_RELEASE_SIGN_IDENTITY." >&2
+      exit 1
+    fi
+    if [[ -n "$RELEASE_SIGN_IDENTITY" ]]; then
+      if [[ ! -f "$ENTITLEMENTS_FILE" ]]; then
+        echo "Missing entitlements file: $ENTITLEMENTS_FILE" >&2
+        exit 1
+      fi
+      codesign --force --sign "$RELEASE_SIGN_IDENTITY" --timestamp "$NOW_PLAYING_DIR/ReadNowPlaying.dylib"
+      codesign --force --sign "$RELEASE_SIGN_IDENTITY" --timestamp --options runtime \
+        --entitlements "$ENTITLEMENTS_FILE" "$APP_BUNDLE"
+      codesign --verify --deep --strict "$APP_BUNDLE"
+      codesign -d --entitlements - --xml "$APP_BUNDLE" > "$WORK_DIR/entitlements.plist"
+      plutil -lint "$WORK_DIR/entitlements.plist"
+      python3 - "$WORK_DIR/entitlements.plist" <<'PY'
+import plistlib, sys
+with open(sys.argv[1], "rb") as f:
+    data = plistlib.load(f)
+if data.get("com.apple.security.get-task-allow") is True:
+    sys.exit("Refusing release artifact with com.apple.security.get-task-allow=true")
+PY
+      if [[ "$ENABLE_NOTARIZE" == "1" ]]; then
+        NOTARY_AUTH_ARGS=()
+        if [[ -n "${AUGMA_NOTARY_PROFILE:-}" ]]; then
+          NOTARY_AUTH_ARGS=(--keychain-profile "$AUGMA_NOTARY_PROFILE")
+        else
+          for var in ASC_PRIVATE_KEY_PATH ASC_KEY_ID ASC_ISSUER_ID; do
+            if [[ -z "${!var:-}" ]]; then
+              echo "Notarization requires AUGMA_NOTARY_PROFILE or ASC_PRIVATE_KEY_PATH, ASC_KEY_ID, and ASC_ISSUER_ID (missing $var)." >&2
+              exit 1
+            fi
+          done
+          if [[ ! -f "$ASC_PRIVATE_KEY_PATH" ]]; then
+            echo "ASC private key not found: $ASC_PRIVATE_KEY_PATH" >&2
+            exit 1
+          fi
+          NOTARY_AUTH_ARGS=(--key "$ASC_PRIVATE_KEY_PATH" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID")
+        fi
+        ditto -c -k --keepParent "$APP_BUNDLE" "$WORK_DIR/notary-submit.zip"
+        xcrun notarytool submit "$WORK_DIR/notary-submit.zip" "${NOTARY_AUTH_ARGS[@]}" \
+          --wait --timeout 30m --output-format json > "$WORK_DIR/notary.json"
+        if ! python3 - "$WORK_DIR/notary.json" <<'PY'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    payload = json.load(f)
+status = payload.get("status")
+submission_id = payload.get("id", "")
+if status != "Accepted":
+    print(f"Notarization failed (status={status!r}, id={submission_id!r})", file=sys.stderr)
+    sys.exit(1)
+PY
+        then
+          SUBMISSION_ID="$(python3 - "$WORK_DIR/notary.json" <<'PY'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    print(json.load(f).get("id", ""))
+PY
+)"
+          if [[ -n "$SUBMISSION_ID" ]]; then
+            xcrun notarytool log "$SUBMISSION_ID" "${NOTARY_AUTH_ARGS[@]}" >&2 || true
+          fi
+          exit 1
+        fi
+        xcrun stapler staple "$APP_BUNDLE"
+        xcrun stapler validate "$APP_BUNDLE"
+        spctl --assess --type execute --verbose "$APP_BUNDLE"
+      fi
+    else
+      if [[ "$ENABLE_NOTARIZE" == "1" ]]; then
+        echo "Cannot notarize an ad-hoc signed bundle; set AUGMA_RELEASE_SIGN_IDENTITY." >&2
+        exit 1
+      fi
+      # Ad-hoc signature only: macOS asks for confirmation on first open until the
+      # app is signed with a Developer ID and notarized.
+      codesign --force --sign - "$APP_BUNDLE"
+      codesign --verify --deep --strict "$APP_BUNDLE"
+    fi
     for binary in "$APP_BINARY" "$NOW_PLAYING_DIR/ReadNowPlaying.dylib"; do
       if [[ "$(lipo -archs "$binary")" != "$BUILD_ARCH" ]]; then
         echo "Unexpected architecture in $binary; expected only $BUILD_ARCH" >&2

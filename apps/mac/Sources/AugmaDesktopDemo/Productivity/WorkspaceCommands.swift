@@ -209,5 +209,5 @@ final class WorkspaceCommands: ObservableObject {
 }
 
 extension Notification.Name {
-  static let augmaCancelNativeSpeech = Notification.Name("cn.yunyoujun.augma.cancel-native-speech")
+  static let augmaCancelNativeSpeech = Notification.Name("fun.yunle.augma.cancel-native-speech")
 }

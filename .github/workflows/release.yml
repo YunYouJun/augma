@@ -14,6 +14,11 @@ on:
         type: boolean
         default: false
         required: true
+      sign:
+        description: Sign with Developer ID and notarize macOS archives via apple-macos environment (always enabled on v* tags or publish=true)
+        type: boolean
+        default: false
+        required: false
 permissions:
   contents: read
 concurrency:
@@ -63,7 +68,8 @@ jobs:
           if-no-files-found: error
   mac:
     runs-on: macos-26
-    timeout-minutes: 25
+    timeout-minutes: 60
+    environment: ${{ (github.event_name == 'push' || inputs.publish || inputs.sign) && 'apple-macos' || 'apple-verify' }}
     outputs:
       artifact: augma-macos-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
@@ -76,8 +82,26 @@ jobs:
         run: node --test tests/release/*.test.mjs
       - run: swift test --package-path packages/augma-ui
       - run: swift test --package-path apps/mac
+      - name: Import Apple signing credentials
+        if: github.event_name == 'push' || inputs.publish || inputs.sign
+        env:
+          APPLE_P12_BASE64: ${{ secrets.APPLE_P12_BASE64 }}
+          APPLE_P12_PASSWORD: ${{ secrets.APPLE_P12_PASSWORD }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_BASE64: ${{ secrets.ASC_PRIVATE_KEY_BASE64 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: bash script/apple/import_ci_signing.sh
       - name: Build separate Apple silicon and Intel archives
+        env:
+          AUGMA_REQUIRE_RELEASE_SIGNING: ${{ (github.event_name == 'push' || inputs.publish || inputs.sign) && '1' || '0' }}
+          AUGMA_NOTARIZE: ${{ (github.event_name == 'push' || inputs.publish || inputs.sign) && '1' || '0' }}
+          ASC_KEY_ID: ${{ (github.event_name == 'push' || inputs.publish || inputs.sign) && secrets.ASC_KEY_ID || '' }}
+          ASC_ISSUER_ID: ${{ (github.event_name == 'push' || inputs.publish || inputs.sign) && secrets.ASC_ISSUER_ID || '' }}
         run: ./script/build_and_run.sh --package
+      - name: Remove temporary Apple signing credentials
+        if: always() && (github.event_name == 'push' || inputs.publish || inputs.sign)
+        run: bash script/apple/cleanup_ci_signing.sh
       - uses: actions/upload-artifact@v7
         with:
           name: augma-macos-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}

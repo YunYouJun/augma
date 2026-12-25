@@ -22,7 +22,7 @@ final class MenuBarShelfIntegrationTests: XCTestCase {
       throw XCTSkip("A trusted accessibility process and an active notched display are required")
     }
     let fixture = try XCTUnwrap(NSRunningApplication.runningApplications(
-      withBundleIdentifier: "cn.yunyoujun.augma.shelf-fixture").first)
+      withBundleIdentifier: "fun.yunle.augma.shelf-fixture").first)
     let client = MenuBarShelfClient()
     let original = try await client.items(on: display)
     let target = try XCTUnwrap(original.first {

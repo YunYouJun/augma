@@ -49,7 +49,7 @@ final class NativeLocalization: @unchecked Sendable {
 }
 
 extension Notification.Name {
-  static let augmaAppLanguageChanged = Notification.Name("cn.yunyoujun.augma.app-language-changed")
+  static let augmaAppLanguageChanged = Notification.Name("fun.yunle.augma.app-language-changed")
 }
 
 extension String {

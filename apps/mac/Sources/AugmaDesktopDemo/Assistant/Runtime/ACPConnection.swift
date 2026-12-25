@@ -56,7 +56,7 @@ final class ACPConnection {
   var incomingRequest: ((String, ACPValue) async -> ACPValue?)?
   var disconnected: (() -> Void)?
   private var process: Process?
-  private let writes = DispatchQueue(label: "cn.yunyoujun.augma.acp-writes")
+  private let writes = DispatchQueue(label: "fun.yunle.augma.acp-writes")
   private var stdin: FileHandle?
   private var stdout: FileHandle?
   private var stderr: FileHandle?

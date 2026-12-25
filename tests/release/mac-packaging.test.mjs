@@ -50,6 +50,10 @@ case "$command_name" in
         done
         printf '%s\\n' "\${TEST_HELPER_ARCH:-$arch}" > "$output"
         ;;
+      "notarytool submit"*)
+        printf '{"id":"sub-123","status":"Accepted"}\\n'
+        ;;
+      "notarytool log"*|"stapler staple"*|"stapler validate"*) ;;
       *) exit 3 ;;
     esac
     ;;
@@ -57,12 +61,28 @@ case "$command_name" in
     while [[ "$1" != "-o" ]]; do shift; done
     touch "$2"
     ;;
-  codesign) ;;
+  codesign)
+    if [[ "\${1:-}" == "-d" && "\${2:-}" == "--entitlements" ]]; then
+      cat <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>com.apple.security.device.camera</key><true/></dict></plist>
+PLIST
+    fi
+    ;;
+  plutil|spctl) ;;
   lipo) head -n 1 "$2" ;;
   ditto)
     previous=""; last=""
     for argument in "$@"; do previous="$last"; last="$argument"; done
-    cp "$previous/Contents/MacOS/AugmaDesktopDemo" "$last"
+    if [[ -f "$previous/Contents/Info.plist" && -n "\${TEST_PLIST_COPY:-}" ]]; then
+      cp "$previous/Contents/Info.plist" "$TEST_PLIST_COPY"
+    fi
+    if [[ "$last" == *notary-submit.zip ]]; then
+      cp "$previous/Contents/MacOS/AugmaDesktopDemo" "$last"
+    else
+      cp "$previous/Contents/MacOS/AugmaDesktopDemo" "$last"
+    fi
     ;;
   *) exit 3 ;;
 esac
@@ -75,11 +95,12 @@ async function fixture(t) {
     await mkdir(join(directory, path), { recursive: true })
   const script = join(directory, 'script/build_and_run.sh')
   await copyFile(new URL('../../script/build_and_run.sh', import.meta.url), script)
+  await copyFile(new URL('../../apps/mac/Support/Augma.entitlements', import.meta.url), join(directory, 'apps/mac/Support/Augma.entitlements'))
   await cp(new URL('../../plugins/breathing-orbit/BreathingOrbit.augmaplugin', import.meta.url), join(directory, 'plugins/breathing-orbit/BreathingOrbit.augmaplugin'), { recursive: true })
   await writeFile(join(directory, 'script/sign_mac_dev.sh'), '#!/bin/bash\nprintf "local-sign %s\\n" "$1" >> "$TEST_TOOL_LOG"\n')
   await writeFile(join(directory, 'apps/mac/Support/NowPlaying/read-now-playing.pl'), '# fixture media reader\n')
   await writeFile(join(directory, 'bin/tool'), tool, { mode: 0o700 })
-  for (const name of ['node', 'swift', 'xcrun', 'iconutil', 'codesign', 'lipo', 'ditto'])
+  for (const name of ['node', 'swift', 'xcrun', 'iconutil', 'codesign', 'plutil', 'spctl', 'lipo', 'ditto'])
     await symlink('tool', join(directory, 'bin', name))
   const dist = join(directory, 'apps/mac/dist')
   const local = join(dist, 'Augma.app/keep-local-app')
@@ -162,4 +183,45 @@ test('invalid architectures, compiler failures and mismatched helpers never prod
   assert.match(mismatch.stderr, /Unexpected architecture/)
   assert.equal((await readdir(f.dist)).includes('Augma-macOS-x86_64.zip'), false)
   assert.equal(await readFile(f.local, 'utf8'), 'existing development app')
+})
+
+test('require release signing fails closed when no identity is provided', async (t) => {
+  const f = await fixture(t)
+  const result = f.run(['--package', 'arm64'], {
+    AUGMA_REQUIRE_RELEASE_SIGNING: '1',
+    AUGMA_RELEASE_SIGN_IDENTITY: '',
+  })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /AUGMA_REQUIRE_RELEASE_SIGNING=1 requires AUGMA_RELEASE_SIGN_IDENTITY/)
+  assert.equal((await readdir(f.dist)).includes('Augma-macOS-arm64.zip'), false)
+})
+
+test('signed and notarized packaging emits official metadata and runs hardened-runtime signing and notarization', async (t) => {
+  const f = await fixture(t)
+  const plistCopy = join(f.directory, 'Info.plist')
+  const keyPath = join(f.directory, 'AuthKey_TESTKEY1.p8')
+  await writeFile(keyPath, 'fixture-key')
+  const result = f.run(['--package', 'arm64'], {
+    AUGMA_REQUIRE_RELEASE_SIGNING: '1',
+    AUGMA_RELEASE_SIGN_IDENTITY: '0854F99A6BE092FC6CB3AC4DE112A2461786F4EA',
+    AUGMA_NOTARIZE: '1',
+    ASC_PRIVATE_KEY_PATH: keyPath,
+    ASC_KEY_ID: 'TESTKEY1',
+    ASC_ISSUER_ID: '00000000-0000-0000-0000-000000000000',
+    TEST_PLIST_COPY: plistCopy,
+  })
+  assert.equal(result.status, 0, result.stderr)
+  const plist = await readFile(plistCopy, 'utf8')
+  assert.match(plist, /<string>fun\.yunle\.augma<\/string>/)
+  assert.match(plist, /<key>LSApplicationCategoryType<\/key><string>public\.app-category\.productivity<\/string>/)
+  assert.doesNotMatch(plist, /NSCalendarsFullAccessUsageDescription/)
+  const log = await readFile(f.log, 'utf8')
+  assert.match(log, /codesign --force --sign 0854F99A6BE092FC6CB3AC4DE112A2461786F4EA --timestamp .*ReadNowPlaying\.dylib/)
+  assert.match(log, /codesign --force --sign 0854F99A6BE092FC6CB3AC4DE112A2461786F4EA --timestamp --options runtime --entitlements .*Augma\.entitlements/)
+  assert.match(log, /xcrun notarytool submit .* --key .*AuthKey_TESTKEY1\.p8 --key-id TESTKEY1/)
+  assert.match(log, /xcrun stapler staple /)
+  assert.match(log, /xcrun stapler validate /)
+  assert.match(log, /spctl --assess --type execute --verbose /)
+  assert.equal((await readdir(f.dist)).includes('Augma-macOS-arm64.zip'), true)
+  assert.equal((await readdir(f.dist)).includes('Augma-macOS-arm64.zip.sha256'), true)
 })

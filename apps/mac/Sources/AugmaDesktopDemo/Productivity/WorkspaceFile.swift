@@ -8,10 +8,18 @@ actor WorkspaceFile {
   init(url: URL) { self.url = url }
 
   static var defaultURL: URL {
-    let directory = URL.applicationSupportDirectory.appending(path: "Augma")
-    let bundle = Bundle.main.bundleIdentifier ?? "cn.yunyoujun.augma.desktop-demo"
-    if bundle == "cn.yunyoujun.augma.desktop-demo" { return directory.appending(path: "workspace.json") }
-    return directory.appending(components: "DevelopmentProfiles", bundle, "workspace.json")
+    defaultURL(bundleIdentifier: Bundle.main.bundleIdentifier)
+  }
+
+  static func defaultURL(
+    bundleIdentifier: String?,
+    applicationSupportDirectory: URL = URL.applicationSupportDirectory
+  ) -> URL {
+    let directory = applicationSupportDirectory.appending(path: "Augma")
+    guard let bundleIdentifier, !AppBundleIdentity.primaryIdentifiers.contains(bundleIdentifier) else {
+      return directory.appending(path: "workspace.json")
+    }
+    return directory.appending(components: "DevelopmentProfiles", bundleIdentifier, "workspace.json")
   }
 
   nonisolated static func read(_ url: URL) throws -> WorkspaceData {

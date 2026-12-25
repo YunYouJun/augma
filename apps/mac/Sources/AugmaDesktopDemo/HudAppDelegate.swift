@@ -10,6 +10,7 @@ private final class HudPanel: NSPanel {
 
 @MainActor
 final class HudAppDelegate: NSObject, NSApplicationDelegate {
+  private let legacyDefaultsMigration: Void = LegacyBundleMigration.migrateStandardDefaultsIfNeeded()
   let preferences = NativePreferencesStore(synchronizesAppLanguage: true)
   private let menuLocalization = NativeMenuLocalization()
   let model = HudModel()
@@ -79,7 +80,7 @@ final class HudAppDelegate: NSObject, NSApplicationDelegate {
     }
     captures.openDestination(.yunleTodo)
   }
-  private let logger = Logger(subsystem: "cn.yunyoujun.augma.desktop-demo", category: "lifecycle")
+  private let logger = Logger(subsystem: AppBundleIdentity.official, category: "lifecycle")
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     menuLocalization.start()

@@ -10,17 +10,22 @@ enum DeepSeekSettings {
 }
 
 enum DeepSeekKeychain {
-  private static let service = "cn.yunyoujun.augma.deepseek"
+  private static let service = "fun.yunle.augma.deepseek"
+  private static let legacyService = "cn.yunyoujun.augma.deepseek"
   private static let account = "api-key"
 
-  private static var identity: [String: Any] {
+  private static func identity(for service: String) -> [String: Any] {
     [kSecClass as String: kSecClassGenericPassword,
      kSecAttrService as String: service,
      kSecAttrAccount as String: account]
   }
 
   static func load() -> String? {
-    var query = identity
+    load(from: service) ?? load(from: legacyService)
+  }
+
+  private static func load(from service: String) -> String? {
+    var query = identity(for: service)
     query[kSecReturnData as String] = true
     query[kSecMatchLimit as String] = kSecMatchLimitOne
     var result: CFTypeRef?
@@ -31,19 +36,24 @@ enum DeepSeekKeychain {
 
   static func save(_ key: String) throws {
     let data = Data(key.utf8)
-    let status = SecItemUpdate(identity as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+    let primary = identity(for: service)
+    let status = SecItemUpdate(primary as CFDictionary, [kSecValueData as String: data] as CFDictionary)
     if status == errSecItemNotFound {
-      var item = identity
+      var item = primary
       item[kSecValueData as String] = data
       try check(SecItemAdd(item as CFDictionary, nil))
     } else {
       try check(status)
     }
+    let legacyStatus = SecItemDelete(identity(for: legacyService) as CFDictionary)
+    if legacyStatus != errSecItemNotFound { try check(legacyStatus) }
   }
 
   static func remove() throws {
-    let status = SecItemDelete(identity as CFDictionary)
-    if status != errSecItemNotFound { try check(status) }
+    for targetService in [service, legacyService] {
+      let status = SecItemDelete(identity(for: targetService) as CFDictionary)
+      if status != errSecItemNotFound { try check(status) }
+    }
   }
 
   private static func check(_ status: OSStatus) throws {
@@ -137,5 +147,5 @@ struct DeepSeekSettingsView: View {
 }
 
 extension Notification.Name {
-  static let augmaDeepSeekConfigChanged = Notification.Name("cn.yunyoujun.augma.deepseek-config-changed")
+  static let augmaDeepSeekConfigChanged = Notification.Name("fun.yunle.augma.deepseek-config-changed")
 }

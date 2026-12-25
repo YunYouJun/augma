@@ -89,7 +89,22 @@ npm 发布没有跨包事务。Core 已发布而 Vue 失败时，对同一次运
 
 发布工作流的 `mac` 任务直接在 `macos-26` runner 上运行 `node --test tests/release/*.test.mjs`、`swift test`（分别覆盖 `packages/augma-ui` 与 `apps/mac`）以及 `./script/build_and_run.sh --package`（无需安装 `pnpm` 与前端依赖），分别构建 arm64 与 x86_64 的 Release 版本，生成 `Augma-macOS-arm64.zip`、`Augma-macOS-x86_64.zip` 及各自的 `.sha256`，将这四个文件保存为 `augma-macos-…` artifact。打包时同时校验主程序与 NowPlaying 动态库只含目标架构，并验证嵌套签名。推送 `v*` 标签（或在匹配标签上手动 `publish=true`）时，`github-release` 任务在准备任务与 `mac` 任务都通过后，把四个文件附加到同名 GitHub Release：Release 不存在就创建并生成说明，已存在则覆盖同名文件。它不依赖 npm 发布任务，首次发布时 npm 失败也会照常上传。
 
-站点三种语言的 `/download` 与 `/guide/macos` 分别提供 Apple 芯片版和 Intel 版，链接固定为 `releases/latest/download/Augma-macOS-arm64.zip` 与 `Augma-macOS-x86_64.zip`，不带版本号；首页 AR 演示区进入下载页。下载页的每种架构都有独立的 SHA-256 校验链接。首次发布分架构安装包之前，新链接会返回 404；发布新版本并确认这四个附件后再上线对应下载页。最低系统为 macOS 26。安装包只有 ad-hoc 签名，首次打开需要在「系统设置 → 隐私与安全性」中确认。改用 Developer ID 签名与公证需要 Apple Developer Program 账号，并把证书和 App Store Connect API 密钥配置为仓库 secrets。
+站点三种语言的 `/download` 与 `/guide/macos` 分别提供 Apple 芯片版和 Intel 版，链接固定为 `releases/latest/download/Augma-macOS-arm64.zip` 与 `Augma-macOS-x86_64.zip`，不带版本号；首页 AR 演示区进入下载页。下载页的每种架构都有独立的 SHA-256 校验链接。首次发布分架构安装包之前，新链接会返回 404；发布新版本并确认这四个附件后再上线对应下载页。最低系统为 macOS 26。
+
+### 正式 Bundle ID 与 Developer ID 签名公证
+
+- macOS 正式 Bundle ID 已切换为 `fun.yunle.augma`（从旧版 `cn.yunyoujun.augma.desktop-demo` 升级时会自动迁移自有 `UserDefaults` 配置、继续沿用 `Application Support/Augma/workspace.json`，并回退读取旧版 DeepSeek 钥匙串条目）。
+- 打包脚本 `script/build_and_run.sh --package` 支持 Developer ID 签名、Hardened Runtime（权限声明位于 `apps/mac/Support/Augma.entitlements`）及 Apple 公证与 ticket 装订（`notarytool` + `stapler` + `spctl`）：
+  - 本机只做签名验证：`AUGMA_RELEASE_SIGN_IDENTITY='<Developer ID SHA-1>' ./script/build_and_run.sh --package arm64`
+  - 本机签名并公证：额外传入 `AUGMA_NOTARIZE=1`，并使用 `AUGMA_NOTARY_PROFILE` 或 `ASC_PRIVATE_KEY_PATH` / `ASC_KEY_ID` / `ASC_ISSUER_ID`。
+  - 未提供签名身份且 `AUGMA_REQUIRE_RELEASE_SIGNING=0` 时回退 ad-hoc 签名，供本地贡献者与 CI `apple-verify` 演练使用。
+- 复用 YunLeFun 统一环境与 Secret 契约：通过 `ylf release bootstrap --repo YunYouJun/augma --platforms macos --prefix augma` 创建 `apple-macos`（允许 `branch=main` 及 `tag=v*`）与 `apple-verify`（无限制）两个 GitHub Environment。`apple-macos` 需配置以下 5 个必需 secrets（可选 `APPLE_TEAM_ID`，默认 `QT792GAY4C`）：
+  - `APPLE_P12_BASE64`、`APPLE_P12_PASSWORD`（Developer ID Application `.p12` 证书）
+  - `ASC_KEY_ID`、`ASC_ISSUER_ID`、`ASC_PRIVATE_KEY_BASE64`（App Store Connect API Key `.p8`）
+- 演练与正式发布：
+  - 无签名演练：`gh workflow run release.yml --ref main -f publish=false -f sign=false`（使用 `apple-verify`）。
+  - 签名公证演练：`gh workflow run release.yml --ref main -f publish=false -f sign=true`（使用 `apple-macos`，不发布 npm 或 Release）。
+  - 推送 `v*` 标签或手动 `publish=true` 时自动强制 `AUGMA_REQUIRE_RELEASE_SIGNING=1` 与 `AUGMA_NOTARIZE=1`。首次公证版本发布后再同步更新站点 `/guide/macos` 与 `/download` 中关于未公证首次打开的提示。
 
 本机 `pnpm mac:run`、`pnpm mac:verify` 和 `--build` 默认只构建 arm64；Intel Mac 开发者可用 `AUGMA_BUILD_ARCH=x86_64` 覆盖。`pnpm mac:package arm64` 或 `pnpm mac:package x86_64` 可单独出包；无参数则生成两份，全部成功后移除旧的通用 ZIP。发布构建在临时目录组装 App，不覆盖日用或开发版 App，也不留下可被启动器识别的重复副本。Intel 包可在 Apple 芯片 runner 上交叉编译；签名和架构校验不能代替 Intel 真机验收。
 

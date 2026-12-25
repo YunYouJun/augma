@@ -17,7 +17,7 @@ async function fixture(t) {
   const directory = await mkdtemp(join(tmpdir(), 'augma-signing-test-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   await mkdir(join(directory, 'Augma.app/Contents'), { recursive: true })
-  await writeFile(join(directory, 'Augma.app/Contents/Info.plist'), '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>cn.yunyoujun.augma.desktop-demo</string></dict></plist>')
+  await writeFile(join(directory, 'Augma.app/Contents/Info.plist'), '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>fun.yunle.augma</string></dict></plist>')
   // These tests never touch the real Keychain or signing keys.
   await writeFile(join(directory, 'security'), '#!/bin/bash\nprintf "%s\\n" "$TEST_IDENTITIES"\n', { mode: 0o700 })
   await writeFile(join(directory, 'codesign'), '#!/bin/bash\nprintf "%s\\n" "$@" >> "$TEST_SIGN_LOG"\nexit "$TEST_SIGN_EXIT"\n', { mode: 0o700 })
@@ -52,7 +52,7 @@ test('local builds pin one development certificate and keep it when more identit
   assert.equal(calls.match(new RegExp(development, 'g')).length, 2)
   assert.equal(calls.includes(distribution), false)
   assert.equal(calls.includes(other), false)
-  assert.equal(calls.includes('--identifier\ncn.yunyoujun.augma.desktop-demo\n'), true)
+  assert.equal(calls.includes('--identifier\nfun.yunle.augma\n'), true)
   assert.equal(calls.match(/--verify\n--strict/g).length, 2)
 })
 

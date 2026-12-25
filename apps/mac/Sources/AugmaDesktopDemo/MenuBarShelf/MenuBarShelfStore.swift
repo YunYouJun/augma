@@ -49,7 +49,7 @@ final class MenuBarShelfStore: ObservableObject {
   private var immersiveScreen: NSScreen?
   private(set) var immersiveClockVisible = false
   private var revision = 0
-  private let logger = Logger(subsystem: "cn.yunyoujun.augma.desktop-demo", category: "menu-bar-shelf")
+  private let logger = Logger(subsystem: AppBundleIdentity.official, category: "menu-bar-shelf")
 
   init(defaults: UserDefaults = .standard,
        client: any MenuBarShelfInteracting = MenuBarShelfClient(),

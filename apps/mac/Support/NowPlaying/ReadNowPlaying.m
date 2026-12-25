@@ -81,7 +81,7 @@ void augma_send_playback_command(void) {
     Boolean (*sendCommand)(uint32_t, CFDictionaryRef, void *, CFStringRef, uint32_t, dispatch_queue_t,
                           void (^)(uint32_t, CFArrayRef)) = framework ? dlsym(framework, "MRMediaRemoteSendCommandToApp") : NULL;
     if (!getClient || !sendCommand) exit(2);
-    dispatch_queue_t callbacks = dispatch_queue_create("cn.yunyoujun.augma.playback", DISPATCH_QUEUE_SERIAL);
+    dispatch_queue_t callbacks = dispatch_queue_create("fun.yunle.augma.playback", DISPATCH_QUEUE_SERIAL);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), callbacks, ^{ exit(3); });
     getClient(callbacks, ^(id client) {
       if (![bundleIdentifier(client) isEqualToString:@"com.netease.163music"]) exit(4);
@@ -148,8 +148,8 @@ void augma_observe_now_playing(void) {
     void *(*origin)(void) = framework ? dlsym(framework, "MRMediaRemoteGetLocalOrigin") : NULL;
     void (*getCommands)(void *, dispatch_queue_t, void (^)(CFArrayRef)) = framework ? dlsym(framework, "MRMediaRemoteGetSupportedCommandsForOrigin") : NULL;
     if (!getInfo || !getClient || !getPlaying) { emit(@{@"error": @"unsupportedSystem"}); exit(2); }
-    dispatch_queue_t callbacks = dispatch_queue_create("cn.yunyoujun.augma.now-playing.callbacks", DISPATCH_QUEUE_SERIAL);
-    dispatch_queue_t reader = dispatch_queue_create("cn.yunyoujun.augma.now-playing.reader", DISPATCH_QUEUE_SERIAL);
+    dispatch_queue_t callbacks = dispatch_queue_create("fun.yunle.augma.now-playing.callbacks", DISPATCH_QUEUE_SERIAL);
+    dispatch_queue_t reader = dispatch_queue_create("fun.yunle.augma.now-playing.reader", DISPATCH_QUEUE_SERIAL);
     void (^sample)(void) = ^{
       @autoreleasepool {
         if (!once && getppid() == 1) exit(0);

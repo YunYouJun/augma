@@ -8,7 +8,7 @@ final class DemoSessionRegistry: ObservableObject {
   @Published private(set) var current: NativeDemoModel?
   private var sessions: [WeakSession] = []
   private var pending: Request?
-  private let logger = Logger(subsystem: "cn.yunyoujun.augma.desktop-demo", category: "menu-bar")
+  private let logger = Logger(subsystem: AppBundleIdentity.official, category: "menu-bar")
 
   func register(_ model: NativeDemoModel) {
     sessions.removeAll { $0.model == nil || $0.model === model }

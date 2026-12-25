@@ -14,7 +14,7 @@ trap cleanup EXIT
 mkdir -p "$FIXTURE_APP/Contents/MacOS"
 swiftc "$ROOT_DIR/apps/mac/Support/MenuBarShelfFixture/main.swift" -o "$FIXTURE_APP/Contents/MacOS/ShelfFixture"
 cat > "$FIXTURE_APP/Contents/Info.plist" <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>cn.yunyoujun.augma.shelf-fixture</string><key>CFBundleExecutable</key><string>ShelfFixture</string><key>CFBundleName</key><string>Augma Shelf Fixture</string><key>NSPrincipalClass</key><string>NSApplication</string><key>LSUIElement</key><true/></dict></plist>
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>fun.yunle.augma.shelf-fixture</string><key>CFBundleExecutable</key><string>ShelfFixture</string><key>CFBundleName</key><string>Augma Shelf Fixture</string><key>NSPrincipalClass</key><string>NSApplication</string><key>LSUIElement</key><true/></dict></plist>
 PLIST
 open -n -g "$FIXTURE_APP"
 for attempt in {1..30}; do

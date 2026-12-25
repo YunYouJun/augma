@@ -28,6 +28,7 @@ final class NativeCameraStore: ObservableObject {
   private let engine: any NativeCameraEngineBackend
   private let permission: any NativeCameraPermissionSource
   private let visibilityDelay: Duration
+  private let sleep: @Sendable (Duration) async throws -> Void
   private let writePhoto: @Sendable (Data, URL) async throws -> Void
   private var generation = 0
   private var operation: Task<Void, Never>?
@@ -42,12 +43,14 @@ final class NativeCameraStore: ObservableObject {
        permission: (any NativeCameraPermissionSource)? = nil,
        observeLifecycle: Bool = true,
        visibilityDelay: Duration = .milliseconds(350),
+       sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
        writePhoto: @escaping @Sendable (Data, URL) async throws -> Void = { data, url in
          try await Task.detached(priority: .userInitiated) { try data.write(to: url, options: .atomic) }.value
        }) {
     self.engine = engine ?? NativeCameraEngine()
     self.permission = permission ?? NativeCameraPermission()
     self.visibilityDelay = visibilityDelay
+    self.sleep = sleep
     self.writePhoto = writePhoto
     authorization = self.permission.status
     self.engine.onDevicesChanged = { [weak self] devices in self?.updateDevices(devices) }
@@ -199,7 +202,7 @@ final class NativeCameraStore: ObservableObject {
       hideTask?.cancel()
       hideTask = Task { [weak self] in
         guard let self else { return }
-        do { try await Task.sleep(for: self.visibilityDelay) } catch { return }
+        do { try await self.sleep(self.visibilityDelay) } catch { return }
         guard self.consumers.isEmpty else { return }
         self.stop()
       }
