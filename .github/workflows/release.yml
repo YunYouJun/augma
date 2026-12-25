@@ -72,6 +72,7 @@ jobs:
     environment: ${{ (github.event_name == 'push' || inputs.publish || inputs.sign) && 'apple-macos' || 'apple-verify' }}
     outputs:
       artifact: augma-macos-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+      packaged: ${{ steps.signing_gate.outputs.package }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v7
@@ -82,8 +83,32 @@ jobs:
         run: node --test tests/release/*.test.mjs
       - run: swift test --package-path packages/augma-ui
       - run: swift test --package-path apps/mac
+      - name: Determine macOS release packaging mode
+        id: signing_gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_PUBLISH: ${{ inputs.publish || false }}
+          INPUT_SIGN: ${{ inputs.sign || false }}
+          HAS_APPLE_P12: ${{ secrets.APPLE_P12_BASE64 != '' && secrets.APPLE_P12_PASSWORD != '' }}
+        run: |
+          if [[ "$INPUT_SIGN" == "true" ]]; then
+            echo "package=true" >> "$GITHUB_OUTPUT"
+            echo "sign=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$EVENT_NAME" == "push" || "$INPUT_PUBLISH" == "true" ]]; then
+            if [[ "$HAS_APPLE_P12" == "true" ]]; then
+              echo "package=true" >> "$GITHUB_OUTPUT"
+              echo "sign=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "::notice::APPLE_P12_BASE64 / APPLE_P12_PASSWORD are not yet configured in apple-macos; skipping CI macOS archive packaging so locally notarized archives can be attached without publishing unsigned artifacts."
+              echo "package=false" >> "$GITHUB_OUTPUT"
+              echo "sign=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "package=true" >> "$GITHUB_OUTPUT"
+            echo "sign=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Import Apple signing credentials
-        if: github.event_name == 'push' || inputs.publish || inputs.sign
+        if: steps.signing_gate.outputs.sign == 'true'
         env:
           APPLE_P12_BASE64: ${{ secrets.APPLE_P12_BASE64 }}
           APPLE_P12_PASSWORD: ${{ secrets.APPLE_P12_PASSWORD }}
@@ -93,16 +118,18 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: bash script/apple/import_ci_signing.sh
       - name: Build separate Apple silicon and Intel archives
+        if: steps.signing_gate.outputs.package == 'true'
         env:
-          AUGMA_REQUIRE_RELEASE_SIGNING: ${{ (github.event_name == 'push' || inputs.publish || inputs.sign) && '1' || '0' }}
-          AUGMA_NOTARIZE: ${{ (github.event_name == 'push' || inputs.publish || inputs.sign) && '1' || '0' }}
-          ASC_KEY_ID: ${{ (github.event_name == 'push' || inputs.publish || inputs.sign) && secrets.ASC_KEY_ID || '' }}
-          ASC_ISSUER_ID: ${{ (github.event_name == 'push' || inputs.publish || inputs.sign) && secrets.ASC_ISSUER_ID || '' }}
+          AUGMA_REQUIRE_RELEASE_SIGNING: ${{ steps.signing_gate.outputs.sign == 'true' && '1' || '0' }}
+          AUGMA_NOTARIZE: ${{ steps.signing_gate.outputs.sign == 'true' && '1' || '0' }}
+          ASC_KEY_ID: ${{ steps.signing_gate.outputs.sign == 'true' && secrets.ASC_KEY_ID || '' }}
+          ASC_ISSUER_ID: ${{ steps.signing_gate.outputs.sign == 'true' && secrets.ASC_ISSUER_ID || '' }}
         run: ./script/build_and_run.sh --package
       - name: Remove temporary Apple signing credentials
-        if: always() && (github.event_name == 'push' || inputs.publish || inputs.sign)
+        if: always() && steps.signing_gate.outputs.sign == 'true'
         run: bash script/apple/cleanup_ci_signing.sh
       - uses: actions/upload-artifact@v7
+        if: steps.signing_gate.outputs.package == 'true'
         with:
           name: augma-macos-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -114,7 +141,7 @@ jobs:
   # Download links use fixed architecture-specific asset names under releases/latest/download/.
   github-release:
     needs: [prepare, mac]
-    if: github.event_name == 'push' || inputs.publish
+    if: (github.event_name == 'push' || inputs.publish) && needs.mac.outputs.packaged == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
