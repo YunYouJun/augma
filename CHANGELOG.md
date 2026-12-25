@@ -1,5 +1,20 @@
 # 更新记录
 
+## 0.2.4（2026-12-25）
+
+### macOS
+
+- 正式 Bundle ID 切换为 `fun.yunle.augma`，首次启动自动迁移旧版 `cn.yunyoujun.augma.desktop-demo` 自有偏好设置并延续 `workspace.json` 与 DeepSeek 钥匙串条目；移除不再使用的日历权限声明，补齐应用分类、出口合规与版权元数据。
+- macOS 发布包升级为 Apple Developer ID 签名、Hardened Runtime 与 Apple 公证装订（`notarytool` + `stapler` + `spctl`），下载解压后可直接打开。
+- 品牌图标升级为简化版 Liquid Glass 分层图标（`augma/v2`）。
+- 内置待办重构为独立「云待办（YunTodo）」桌面应用桥接（`fun.yunle.todo://` 唤起、静默快速添加与角标同步）。
+- 沉浸模式新增面板拖拽吸附布局、顶部时钟切换时的菜单栏收纳栏与内容区平滑避让动画、品牌主题色偏好与 Dock 反馈打磨。
+- 完善磁盘清理引擎统一边界（支持 Homebrew / Docker / pnpm / uv / Czkawka / Mole / Purge 与只读清理 MCP），完成 AX 契约收敛、`ax_snapshot` 与外部 MCP 适配器，并修复 macOS 26 弃用与 Swift 6 并发告警。
+
+### 工程与构建
+
+- 升级工作区依赖与 TypeScript 6.0，精简 CI 按变更路径分流并接入 `apple-macos` / `apple-verify` 发布环境。
+
 ## 0.2.3（2026-11-22）
 
 ### 组件与设计

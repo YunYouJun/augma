@@ -12,8 +12,8 @@ Requires macOS 26 or later. Check Apple menu → About This Mac: choose arm64 fo
 ## Install and first launch
 
 1. Unzip the matching `Augma-macOS-arm64.zip` or `Augma-macOS-x86_64.zip` and drag `Augma.app` into the Applications folder.
-2. Double-click to open it. The app is not yet signed with an Apple Developer certificate or notarized, so macOS says it cannot be verified; click Done.
-3. Open System Settings → Privacy & Security, click Open Anyway under Security and confirm. From then on it opens without the warning.
+2. Double-click to open it directly. Official releases are signed with an Apple Developer ID and notarized by Apple, so no manual Open Anyway step in Privacy & Security is required.
+3. Optionally verify the `.sha256` checksum file on GitHub Releases. Microphone, speech recognition, camera and location permissions are requested only when you actively use those features.
 
 ## What you can do
 
@@ -22,7 +22,7 @@ Requires macOS 26 or later. Check Apple menu → About This Mac: choose arm64 fo
 - **Voice commands**: click the microphone at the top left or press `⌥⌘V`, then say a command such as "open the map" or "start navigation", in English, Chinese or Japanese. The first time, macOS asks for microphone and speech recognition permission. To use another key, add the menu title "Start or Finish Voice Command" for Augma in System Settings → Keyboard → Keyboard Shortcuts → App Shortcuts.
 - **Languages**: menus and settings follow the macOS language (简体中文, English, 日本語); you can pick a language for Augma alone in System Settings → General → Language & Region → Applications. The demo interface's language can also be switched in its Settings panel.
 
-The camera and WebXR depend on WebKit's support for local pages; the simulated interface does not need those permissions. The optional DeepSeek assistant, which answers questions or runs demo actions, needs your own API key; see the [app README](https://github.com/YunYouJun/augma/tree/main/apps/mac).
+The camera uses a native AVFoundation preview and Space uses native RealityKit rendering; the simulated interface does not need camera permission. WebXR is only used in the browser AR demo. The optional DeepSeek assistant, which answers questions or runs demo actions, needs your own API key; see the [app README](https://github.com/YunYouJun/augma/tree/main/apps/mac).
 
 ## Build from source
 
